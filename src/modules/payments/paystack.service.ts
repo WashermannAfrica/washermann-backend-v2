@@ -62,6 +62,9 @@ export class PaystackService {
     vaultId: string | null;
     payerEmail: string;
     sponsorName?: string | null;
+    // Server-built URL to return the payer to after checkout (e.g. the funding
+    // link's own page, which shows the settled/escrow state).
+    callbackUrl?: string;
   }): Promise<{ reference: string; authorizationUrl: string; accessCode: string }> {
     const minKobo = this.configService.get<number>('paystack.minTopupKobo') ?? 10_000;
     if (params.amountKobo < minKobo) {
@@ -95,6 +98,7 @@ export class PaystackService {
       reference,
       currency:  'NGN',
       metadata:  { purpose: 'order_funding', orderId: params.orderId, fundingLinkId: params.fundingLinkId },
+      callbackUrl: params.callbackUrl,
     });
 
     this.logger.log(`Order funding initiated: ref=${reference} | order=${params.orderId} | ₦${params.amountKobo / 100}`);
@@ -552,6 +556,11 @@ export class PaystackService {
     reference: string;
     currency: string;
     metadata: Record<string, unknown>;
+    // Where Paystack redirects the payer once checkout finishes. Always derived
+    // server-side from configured bases (never from client input), so it cannot
+    // be abused as an open redirect. Omitted → Paystack falls back to the
+    // dashboard-configured callback URL (or its own success page).
+    callbackUrl?: string;
   }): Promise<{ authorizationUrl: string; accessCode: string }> {
     const secretKey = this.configService.get<string>('paystack.secretKey');
     const baseUrl = this.configService.get<string>('paystack.baseUrl');
@@ -565,6 +574,7 @@ export class PaystackService {
           reference: params.reference,
           currency: params.currency,
           metadata: params.metadata,
+          ...(params.callbackUrl ? { callback_url: params.callbackUrl } : {}),
         },
         {
           headers: {
