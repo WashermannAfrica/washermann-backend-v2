@@ -216,6 +216,11 @@ export class OrderFundingService {
         vaultId: link.vaultId,
         payerEmail: dto.email,
         sponsorName: dto.name ?? null,
+        // Return the payer to this same link page after Paystack. Built from the
+        // configured sponsor/landing base, so it points at whichever environment
+        // this API serves (dev → dev site, prod → prod) with no client trust.
+        // Paystack appends ?reference&trxref; the page shows the paid/escrow state.
+        callbackUrl: this.shareUrl(link.token),
       });
 
     return {
