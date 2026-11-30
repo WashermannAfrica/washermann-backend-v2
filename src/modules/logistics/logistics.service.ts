@@ -7,8 +7,8 @@ import {
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
-import { randomBytes } from 'crypto';
-import { Order, OrderFlow, LogisticsRecipient, isLogisticsFlow } from '../../database/entities/order.entity';
+import { makeTrackingCode, isTrackingCodeShaped } from './tracking-code.util';
+import { Order, OrderFlow, OrderPaymentTiming, LogisticsRecipient, isLogisticsFlow } from '../../database/entities/order.entity';
 import { OrderStatusHistory } from '../../database/entities/order-status-history.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
 import { OrderStatus } from '../../common/enums/order-status.enum';
@@ -29,6 +29,7 @@ export interface CreateLogisticsInput {
   scheduledPickupAt?: string;
   note?: string;
   roundTrip?: boolean;              // vendor-initiated: this collect leg is half of a round trip
+  paymentTiming?: OrderPaymentTiming; // 'on_creation' (default) or 'on_arrival'
 }
 
 @Injectable()
@@ -65,6 +66,7 @@ export class LogisticsService {
       recipient,
       scheduledPickupAt: input.scheduledPickupAt,
       note: input.note,
+      paymentTiming: input.paymentTiming,
     });
   }
 
@@ -84,6 +86,7 @@ export class LogisticsService {
       scheduledPickupAt: input.scheduledPickupAt,
       note: input.note,
       roundTrip: input.roundTrip,
+      paymentTiming: input.paymentTiming,
     });
   }
 
@@ -121,6 +124,46 @@ export class LogisticsService {
   }
 
   /**
+   * Account-less guest operator (a laundry operator with no vendor account):
+   * both endpoints are supplied explicitly — their shop (typed in, since there
+   * is no saved Vendor record) and the customer (`recipient`). The guest's own
+   * user is the owner/payer, the leg carries `vendor_id = null` and
+   * `requester_type = 'guest'`, and it is always pay-on-creation (a rep is never
+   * dispatched for a guest before payment). Geometry mirrors the vendor flows:
+   * delivery = shop → customer, collect = customer → shop.
+   */
+  async createGuestLeg(
+    ownerUserId: string,
+    input: {
+      flow: 'logistics_delivery' | 'logistics_collect';
+      shopAddress: string;
+      shopLatitude: number;
+      shopLongitude: number;
+      recipient: LogisticsRecipient;
+      scheduledPickupAt?: string;
+      note?: string;
+    },
+  ) {
+    const recipient = this.requireRecipient(input.recipient);
+    const shop: Coord = { latitude: input.shopLatitude, longitude: input.shopLongitude };
+    const customer: Coord = { latitude: recipient.latitude, longitude: recipient.longitude };
+    const isDelivery = input.flow === 'logistics_delivery';
+    return this.createLeg({
+      flow: input.flow,
+      requesterType: 'guest',
+      ownerUserId,
+      vendor: null,
+      from: isDelivery ? shop : customer,
+      fromAddress: isDelivery ? input.shopAddress : recipient.address,
+      to: isDelivery ? customer : shop,
+      recipient,
+      scheduledPickupAt: input.scheduledPickupAt,
+      note: input.note,
+      paymentTiming: 'on_creation',
+    });
+  }
+
+  /**
    * Round-trip: once the vendor has finished washing (off-app) they mark the collect
    * leg ready; this spawns the delivery leg (vendor → the same recipient) as a draft
    * to be paid and run.
@@ -134,7 +177,9 @@ export class LogisticsService {
     const existing = await this.orderRepo.findOne({ where: { parentOrderId: collect.id } });
     if (existing) return this.present(existing);
 
-    const vendor = await this.requireLocatedVendor(collect.vendorId!);
+    // The collect leg's owner is already proven (customerId check above); this is
+    // their own round-trip continuation, so verification is not required here.
+    const vendor = await this.loadVendorWithLocation(collect.vendorId!, false);
     await this.orderRepo.update(collect.id, { readyToDeliverAt: new Date() });
 
     return this.createLeg({
@@ -184,16 +229,60 @@ export class LogisticsService {
     return this.ordersService.completeOrder(order.id, repUserId, 'admin');
   }
 
+  // ─── Admin leg lifecycle (ops console) ───────────────────────────────────────
+  // Mirror the rep leg actions for operators coordinating riders off-app. These stay
+  // on the same guarded path (scheduled → picked_up → delivered → completed) so the
+  // escrow/settlement invariants hold; they never skip or reverse steps. Each change
+  // is attributed to the acting admin in the status history for audit.
+
+  /** Admin: mark a scheduled leg picked up at origin. */
+  async adminMarkPickedUp(orderId: string, adminUserId: string) {
+    const order = await this.loadLeg(orderId);
+    if (order.status !== OrderStatus.SCHEDULED) {
+      throw new BadRequestException('Leg must be scheduled before pickup');
+    }
+    return this.setStatus(order, OrderStatus.PICKED_UP, adminUserId, 'Picked up at origin (admin)', 'admin');
+  }
+
+  /** Admin: mark a picked-up leg delivered — settles the leg (releases escrow, pays the rep + platform). */
+  async adminMarkDelivered(orderId: string, adminUserId: string) {
+    const order = await this.loadLeg(orderId);
+    if (order.status !== OrderStatus.PICKED_UP) {
+      throw new BadRequestException('Leg must be picked up before delivery');
+    }
+    await this.setStatus(order, OrderStatus.DELIVERED, adminUserId, 'Delivered at destination (admin)', 'admin');
+    // Settlement (rep transport + platform mobility fee) runs via the logistics branch.
+    return this.ordersService.completeOrder(order.id, adminUserId, 'admin');
+  }
+
+  /**
+   * Admin: cancel a logistics leg before pickup. Refunds the payer and releases escrow
+   * when the leg was already paid (handled by the orders service); refuses once the leg
+   * has been picked up (enforced by the shared cancellable-state guard).
+   */
+  async adminCancel(orderId: string, adminUserId: string, reason: string) {
+    await this.loadLeg(orderId); // 404 unless this is a logistics leg
+    return this.ordersService.adminCancelOrder(orderId, adminUserId, reason?.trim() || 'Cancelled by admin');
+  }
+
   // ─── Public tracking (recipient) ─────────────────────────────────────────────
 
   async trackByToken(token: string) {
-    const order = await this.orderRepo.findOne({ where: { trackingToken: token } });
+    const raw = (token ?? '').trim();
+    // New codes are short + uppercase (unambiguous charset), so let users type
+    // them in any case. Legacy long base64url tokens stay case-sensitive.
+    let order = await this.orderRepo.findOne({ where: { trackingToken: raw } });
+    if (!order && isTrackingCodeShaped(raw) && raw !== raw.toUpperCase()) {
+      order = await this.orderRepo.findOne({ where: { trackingToken: raw.toUpperCase() } });
+    }
     if (!order || !isLogisticsFlow(order.flow)) throw new NotFoundException('Tracking link not found');
     return {
       reference: order.reference,
       flow: order.flow,
       status: order.status,
-      recipientName: order.recipient?.name ?? null,
+      // First name only — this endpoint is public and the code is short/typeable,
+      // so the payload stays low-sensitivity (no full name, phone or address).
+      recipientFirstName: order.recipient?.name?.trim().split(/\s+/)[0] ?? null,
       scheduledPickupAt: order.scheduledPickupAt,
     };
   }
@@ -202,9 +291,9 @@ export class LogisticsService {
 
   private async createLeg(p: {
     flow: OrderFlow;
-    requesterType: 'customer' | 'vendor';
+    requesterType: 'customer' | 'vendor' | 'guest';
     ownerUserId: string;
-    vendor: Vendor;
+    vendor: Vendor | null; // null for guest (account-less operator) legs
     from: Coord;
     fromAddress: string;
     to: Coord;
@@ -214,6 +303,7 @@ export class LogisticsService {
     note?: string;
     roundTrip?: boolean;
     parentOrderId?: string;
+    paymentTiming?: OrderPaymentTiming;
   }) {
     // Area is derived from the pickup (A) point so the rep broadcast targets the right area.
     const resolution = await this.areasService.resolveAreaForPoint(p.from.latitude, p.from.longitude, {
@@ -236,9 +326,13 @@ export class LogisticsService {
     ]);
 
     const transportWp = leg.transportWp;
-    const mobilityFeeWp = Math.round(
-      Number(cfg.logisticsMobilityFeeWp ?? 0) + (transportWp * Number(cfg.logisticsMobilityFeePercent ?? 0)) / 100,
-    );
+    // Mobility fee is authored in ₦ (flat + % of the leg transport ₦), then converted
+    // to WP for the ledger at the same rate the leg is priced on.
+    const mobilityFeeNgn =
+      Number(cfg.logisticsMobilityFeeNgn ?? 0) +
+      (leg.transportNgn * Number(cfg.logisticsMobilityFeePercent ?? 0)) / 100;
+    const mobilityFeeWp =
+      rate.pointsPerUnit > 0 ? Math.round(mobilityFeeNgn * rate.pointsPerUnit) : 0;
     const totalWP = transportWp + mobilityFeeWp;
     const nairaEquivalent = rate.pointsPerUnit > 0 ? Math.round(totalWP / rate.pointsPerUnit) : 0;
 
@@ -254,14 +348,16 @@ export class LogisticsService {
     };
 
     const ref = this.generateReference();
+    const trackingToken = await this.generateTrackingToken();
     const order = await this.dataSource.transaction(async (manager) => {
       const o = manager.create(Order, {
         reference:                ref,
         customerId:               p.ownerUserId,
         companyId:                null,
         repId:                    null,
-        vendorId:                 p.vendor.id,
+        vendorId:                 p.vendor?.id ?? null,
         requesterType:            p.requesterType,
+        paymentTiming:            p.paymentTiming ?? 'on_creation',
         allocationMode:           'automatic',
         chosenVendorId:           null,
         areaId,
@@ -296,7 +392,7 @@ export class LogisticsService {
         transportEstimateWp:      transportWp,
         mobilityFeeWp,
         parentOrderId:            p.parentOrderId ?? null,
-        trackingToken:            this.token(),
+        trackingToken,
         garmentLog:               null,
         status:                   OrderStatus.PENDING_PAYMENT,
         autoCompleteAt:           null,
@@ -323,6 +419,7 @@ export class LogisticsService {
       reference: order.reference,
       flow: order.flow,
       requesterType: order.requesterType,
+      paymentTiming: order.paymentTiming ?? 'on_creation',
       status: order.status,
       vendorId: order.vendorId,
       recipient: order.recipient,
@@ -349,14 +446,20 @@ export class LogisticsService {
     if (order.repId !== repUserId) throw new ForbiddenException('You are not assigned to this leg');
   }
 
-  private async setStatus(order: Order, to: OrderStatus, repId: string, note: string) {
+  private async setStatus(
+    order: Order,
+    to: OrderStatus,
+    actorId: string,
+    note: string,
+    role: 'rep' | 'admin' = 'rep',
+  ) {
     const from = order.status;
     order.status = to;
     await this.orderRepo.save(order);
     await this.orderRepo.manager.save(
       this.orderRepo.manager.create(OrderStatusHistory, {
         orderId: order.id, fromStatus: from, toStatus: to,
-        triggeredBy: repId, triggeredByRole: 'rep', note,
+        triggeredBy: actorId, triggeredByRole: role, note,
       }),
     );
     return order;
@@ -369,10 +472,17 @@ export class LogisticsService {
     return r;
   }
 
-  private async requireLocatedVendor(vendorId: string): Promise<Vendor> {
+  /**
+   * Load a vendor that has a saved shop location. Verification is required only
+   * when the vendor is a *counterparty* (someone else's shop the rep interacts
+   * with); a vendor booking their *own* leg does not need to be verified yet —
+   * verification/pricing are non-blocking onboarding tasks, but a shop location
+   * is always required because it anchors the pickup/delivery geometry.
+   */
+  private async loadVendorWithLocation(vendorId: string, requireVerified: boolean): Promise<Vendor> {
     const vendor = await this.vendorRepo.findOne({ where: { id: vendorId } });
     if (!vendor) throw new BadRequestException('Vendor not found');
-    if (vendor.verificationStatus !== VendorVerificationStatus.VERIFIED) {
+    if (requireVerified && vendor.verificationStatus !== VendorVerificationStatus.VERIFIED) {
       throw new BadRequestException('Vendor is not available');
     }
     if (vendor.latitude == null || vendor.longitude == null) {
@@ -381,8 +491,14 @@ export class LogisticsService {
     return vendor;
   }
 
+  /** Counterparty vendor (not the requester) — must be verified. */
+  private requireLocatedVendor(vendorId: string): Promise<Vendor> {
+    return this.loadVendorWithLocation(vendorId, true);
+  }
+
+  /** The requester's own vendor — located, ownership-checked, verification not required. */
   private async requireLocatedVendorOwnedBy(vendorId: string, userId: string): Promise<Vendor> {
-    const vendor = await this.requireLocatedVendor(vendorId);
+    const vendor = await this.loadVendorWithLocation(vendorId, false);
     if (vendor.userId !== userId) throw new ForbiddenException('You can only create logistics for your own vendor account');
     return vendor;
   }
@@ -391,7 +507,20 @@ export class LogisticsService {
     return `WM-LOG-${Date.now().toString(36).toUpperCase().slice(-6)}${Math.floor(Math.random() * 36).toString(36).toUpperCase()}`;
   }
 
-  private token(): string {
-    return randomBytes(24).toString('base64url');
+  /**
+   * A short, human-typeable tracking code, unique across orders. Retries on the
+   * (rare) collision against the unique `tracking_token` column rather than
+   * relying on probability alone, since 6 chars is small enough to matter.
+   */
+  private async generateTrackingToken(): Promise<string> {
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const code = makeTrackingCode();
+      const clash = await this.orderRepo.findOne({
+        where: { trackingToken: code },
+        select: { id: true },
+      });
+      if (!clash) return code;
+    }
+    throw new BadRequestException('Could not allocate a tracking code, please retry');
   }
 }
