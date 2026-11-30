@@ -77,6 +77,14 @@ export class OrderFundingService {
 
     // Reuse an existing active, unexpired link for this order+purpose.
     const purpose = opts.purpose ?? 'sponsor';
+
+    // Pay-on-arrival legs are the requester's own responsibility — a shared
+    // "pay for me" (sponsor) link is only offered when paying at booking.
+    if (purpose === 'sponsor' && order.paymentTiming === 'on_arrival') {
+      throw new BadRequestException(
+        'A shared payment link is only available when paying at booking. A pay-on-arrival leg must be paid by you.',
+      );
+    }
     const existing = await this.linkRepo.findOne({
       where: { orderId, purpose, status: 'active' },
       order: { createdAt: 'DESC' },
@@ -208,6 +216,11 @@ export class OrderFundingService {
         vaultId: link.vaultId,
         payerEmail: dto.email,
         sponsorName: dto.name ?? null,
+        // Return the payer to this same link page after Paystack. Built from the
+        // configured sponsor/landing base, so it points at whichever environment
+        // this API serves (dev → dev site, prod → prod) with no client trust.
+        // Paystack appends ?reference&trxref; the page shows the paid/escrow state.
+        callbackUrl: this.shareUrl(link.token),
       });
 
     return {

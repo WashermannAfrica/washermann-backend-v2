@@ -12,7 +12,7 @@ import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
 import { createHmac } from 'crypto';
-import { DataSource, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import { User } from '../../database/entities/user.entity';
 import { Company } from '../../database/entities/company.entity';
@@ -28,6 +28,8 @@ import { CompanyStatus } from '../../common/enums/company-status.enum';
 import { RedisService } from '../redis/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ReferralsService } from '../referrals/referrals.service';
+import { ConsentService } from '../policies/consent.service';
+import { canonicalizePhone } from '../../common/utils/phone.util';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import { ActivateDto } from './dto/activate.dto';
@@ -49,6 +51,15 @@ const OTP_RESET_PREFIX = 'otp:reset:';
 const OTP_RESEND_COOLDOWN_PREFIX = 'otp:cooldown:';
 const OTP_RESEND_COOLDOWN_SECONDS = 60; // 1 minute between resends
 
+// ─── Guest (passwordless, OTP-first) ──────────────────────────────────────────
+// Guest OTPs are keyed by phone (not user id) so no user row is created until a
+// code is actually verified — unverified numbers never pollute the users table.
+const OTP_GUEST_PHONE_PREFIX = 'otp:guest:phone:';
+const GUEST_PHONE_COOLDOWN_PREFIX = 'otp:guest:cooldown:phone:';
+const GUEST_IP_COOLDOWN_PREFIX = 'otp:guest:cooldown:ip:';
+const GUEST_PHONE_COOLDOWN_SECONDS = 60; // per-phone: primary anti-spam gate
+const GUEST_IP_COOLDOWN_SECONDS = 8;     // per-IP: coarse burst/enumeration guard
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -65,6 +76,7 @@ export class AuthService {
     private redisService: RedisService,
     private notificationsService: NotificationsService,
     private referralsService: ReferralsService,
+    private consentService: ConsentService,
     private dataSource: DataSource,
   ) {}
 
@@ -356,6 +368,228 @@ export class AuthService {
     };
   }
 
+  // ─── Guest (passwordless, OTP-first) ─────────────────────────────────────────
+
+  /**
+   * Send a login/booking OTP to a phone for the account-less guest flow. The OTP
+   * is keyed by phone; no user row is created until the code is verified. Always
+   * returns a generic message so it never reveals whether the number has an
+   * account. Rate-limited per phone (hard) and per IP (coarse).
+   */
+  /** Whether the guest funnel enforces SMS OTP. Off is a deliberate stop-gap. */
+  private get otpVerificationEnabled(): boolean {
+    return this.configService.get<boolean>('app.otpVerificationEnabled') ?? true;
+  }
+
+  async guestStart(phoneRaw: string, ctx: { ip?: string | null } = {}) {
+    const phone = this.normalizePhone(phoneRaw);
+    if (!/^\+?[0-9]{10,15}$/.test(phone)) {
+      throw new BadRequestException('Enter a valid phone number');
+    }
+
+    if (!this.otpVerificationEnabled) {
+      // Verification switched off (SMS provider outage): send no code. The client
+      // sees verificationRequired=false and proceeds straight to /guest/verify,
+      // which issues a session on phone claim alone.
+      this.logger.warn(`Guest OTP skipped (verification disabled) for ${phone}`);
+      return {
+        data: { cooldownSeconds: 0, expiresInMinutes: 0, verificationRequired: false },
+        message: 'Continue to proceed.',
+      };
+    }
+
+    const phoneCooldownKey = `${GUEST_PHONE_COOLDOWN_PREFIX}${phone}`;
+    if (await this.redisService.exists(phoneCooldownKey)) {
+      throw new BadRequestException('Please wait a minute before requesting another code.');
+    }
+    if (ctx.ip) {
+      const ipCooldownKey = `${GUEST_IP_COOLDOWN_PREFIX}${ctx.ip}`;
+      if (await this.redisService.exists(ipCooldownKey)) {
+        throw new BadRequestException('Too many requests. Please wait a few seconds and try again.');
+      }
+      await this.redisService.setEx(ipCooldownKey, GUEST_IP_COOLDOWN_SECONDS, '1');
+    }
+
+    const otp = this.generateOtp();
+    await this.redisService.setEx(`${OTP_GUEST_PHONE_PREFIX}${phone}`, OTP_TTL_SECONDS, otp);
+    await this.redisService.setEx(phoneCooldownKey, GUEST_PHONE_COOLDOWN_SECONDS, '1');
+
+    // Delivery failures must not change the response (no enumeration signal).
+    await this.notificationsService
+      .sendPhoneVerificationOtp({ phone, otp })
+      .catch((err) => this.logger.error(`Guest OTP send failed: ${err.message}`));
+
+    return {
+      data: {
+        cooldownSeconds: GUEST_PHONE_COOLDOWN_SECONDS,
+        expiresInMinutes: OTP_EXPIRY_MINUTES,
+        verificationRequired: true,
+      },
+      message: 'If the number can receive SMS, a code has been sent.',
+    };
+  }
+
+  /**
+   * Verify a guest OTP and hand back a session. Resolves the phone to a user:
+   *  - already has a password  → do NOT issue a session (that would bypass the
+   *    password); tell them to log in.
+   *  - passwordless (returning guest) → reuse the row, issue a session.
+   *  - unknown phone → create a passwordless, phone-verified user, issue a session.
+   * Consent (NDPA/privacy) is captured here against the current published policies.
+   */
+  async guestVerify(
+    input: { phone: string; otp?: string; name?: string },
+    ctx: { ip?: string | null; userAgent?: string | null } = {},
+  ) {
+    const phone = this.normalizePhone(input.phone);
+    // `verified` records whether we actually proved phone ownership this call —
+    // it gates the stored user's phoneVerified flag below. When verification is
+    // switched off, we skip the OTP check and leave phoneVerified false, so the
+    // row is correctly marked unverified until a real code is checked later.
+    const verified = this.otpVerificationEnabled;
+    if (verified) {
+      const key = `${OTP_GUEST_PHONE_PREFIX}${phone}`;
+      const stored = await this.redisService.get(key);
+      if (!input.otp || !stored || stored !== input.otp) {
+        throw new BadRequestException('Invalid or expired code');
+      }
+      await this.redisService.del(key);
+    }
+
+    // Need passwordHash (select:false) to tell a full account from a guest row.
+    const existing = await this.userRepository
+      .createQueryBuilder('u')
+      .addSelect('u.passwordHash')
+      .where('u.phone = :phone', { phone })
+      .getOne();
+
+    if (existing) {
+      if (
+        existing.status === UserStatus.SUSPENDED ||
+        existing.status === UserStatus.DEACTIVATED
+      ) {
+        throw new UnauthorizedException('This account is not available. Please contact support.');
+      }
+      if (existing.passwordHash) {
+        // Real (password) account — never hand out an OTP-only session for it.
+        return {
+          data: { accountExists: true },
+          message: 'You already have an account. Please log in to continue.',
+        };
+      }
+      // Returning passwordless guest.
+      if (!existing.phoneVerified && verified) {
+        existing.phoneVerified = true;
+        await this.userRepository.save(existing);
+      }
+      return this.issueGuestSession(existing, ctx, false);
+    }
+
+    // Brand-new guest. Guard against a double-submit / concurrent create racing
+    // on the unique phone column: on a unique violation, re-resolve and reuse.
+    try {
+      const user = this.userRepository.create({
+        fullName: (input.name ?? '').trim() || 'Guest',
+        email: null,
+        phone,
+        passwordHash: null,
+        roles: [Role.USER],
+        status: UserStatus.ACTIVE,
+        emailVerified: false,
+        phoneVerified: verified,
+      });
+      await this.userRepository.save(user);
+      this.logger.log(
+        `Guest user created (${verified ? 'OTP-verified' : 'unverified'}): ${user.id}`,
+      );
+      return this.issueGuestSession(user, ctx, true);
+    } catch (err) {
+      if (!this.isUniqueViolation(err)) throw err;
+      const raced = await this.userRepository
+        .createQueryBuilder('u')
+        .addSelect('u.passwordHash')
+        .where('u.phone = :phone', { phone })
+        .getOne();
+      if (!raced) throw err;
+      if (raced.passwordHash) {
+        return {
+          data: { accountExists: true },
+          message: 'You already have an account. Please log in to continue.',
+        };
+      }
+      return this.issueGuestSession(raced, ctx, false);
+    }
+  }
+
+  private async issueGuestSession(
+    user: User,
+    ctx: { ip?: string | null; userAgent?: string | null },
+    isNew: boolean,
+  ) {
+    await this.afterGuestIdentified(user, ctx);
+    const tokens = await this.generateTokenPair(user);
+    return {
+      data: { user: this.sanitizeUser(user), ...tokens, isNew },
+      message: 'Verified',
+    };
+  }
+
+  private isUniqueViolation(err: unknown): boolean {
+    return (err as { code?: string })?.code === '23505'; // Postgres unique_violation
+  }
+
+  /** Shared post-identification side-effects for a guest: wallet + consent. Best-effort. */
+  private async afterGuestIdentified(
+    user: User,
+    ctx: { ip?: string | null; userAgent?: string | null },
+  ): Promise<void> {
+    await this.ensureUserWallet(user.id).catch((err) =>
+      this.logger.warn(`Guest wallet provisioning skipped: ${err.message}`),
+    );
+    try {
+      // Accepts whatever privacy/terms policies are currently pending for the
+      // 'user' audience; idempotent and a no-op when none are published yet.
+      await this.consentService.accept(user.id, ['user'], undefined, 'explicit', {
+        ip: ctx.ip ?? null,
+        userAgent: ctx.userAgent ?? null,
+      });
+    } catch (err) {
+      this.logger.warn(`Guest consent capture skipped: ${(err as Error).message}`);
+    }
+  }
+
+  /** Create a vendor profile + earnings wallet for a user (within a transaction). */
+  private async createVendorProfile(
+    manager: EntityManager,
+    userId: string,
+    phone: string,
+  ): Promise<void> {
+    const vendor = manager.create(Vendor, {
+      userId,
+      businessName: null,
+      phone,
+      areaIds: [],
+      verificationStatus: VendorVerificationStatus.PENDING_REVIEW,
+      isAvailable: false,
+      rating: 0,
+      ratingCount: 0,
+    });
+    await manager.save(vendor);
+
+    const wallet = manager.create(VendorEarningsWallet, {
+      vendorId: vendor.id,
+      balance: 0,
+      totalEarned: 0,
+      status: 'active',
+    });
+    await manager.save(wallet);
+  }
+
+  /** Canonical phone form shared by the guest and vendor-signup flows (see util). */
+  private normalizePhone(raw: string): string {
+    return canonicalizePhone(raw);
+  }
+
   // ─── Forgot Password ─────────────────────────────────────────────────────────
 
   async forgotPassword(identifier: string) {
@@ -599,48 +833,79 @@ export class AuthService {
    * available / receive orders until an admin verifies it.
    */
   async registerVendor(dto: VendorSignupDto) {
-    const phone = dto.phone.trim();
-    await this.assertIdentifierNotTaken(dto.email, phone);
-
+    const phone = this.normalizePhone(dto.phone);
+    const email = dto.email.toLowerCase().trim();
     const passwordHash = await bcrypt.hash(dto.password, SALT_ROUNDS);
 
-    const user = await this.dataSource.transaction(async (manager) => {
-      const newUser = manager.create(User, {
-        fullName: dto.fullName.trim(),
-        email: dto.email.toLowerCase().trim(),
-        phone,
-        passwordHash,
-        roles: [Role.VENDOR],
-        status: UserStatus.ACTIVE,
-        emailVerified: false,
-        phoneVerified: false,
+    // A phone that already booked as a guest is a passwordless user row. Upgrade
+    // THAT row (set a password, add the VENDOR role, attach a vendor profile)
+    // rather than inserting a second user — the phone column is unique, so a
+    // plain insert would 409 and the guest's booking history would be orphaned.
+    const existing = await this.userRepository
+      .createQueryBuilder('u')
+      .addSelect('u.passwordHash')
+      .where('u.phone = :phone OR u.email = :email', { phone, email })
+      .getOne();
+
+    // A phone/email that already belongs to a real (password) account conflicts,
+    // exactly as before.
+    if (existing?.passwordHash) {
+      throw new ConflictException(
+        existing.email === email
+          ? 'An account with this email already exists'
+          : 'An account with this phone number already exists',
+      );
+    }
+
+    let user: User;
+    let upgraded = false;
+
+    if (existing && existing.phone === phone) {
+      // Passwordless guest on this phone → upgrade in place. Guard the email: it
+      // must not belong to a different user.
+      const emailOwner = await this.userRepository.findOne({ where: { email } });
+      if (emailOwner && emailOwner.id !== existing.id) {
+        throw new ConflictException('An account with this email already exists');
+      }
+      user = await this.dataSource.transaction(async (manager) => {
+        existing.fullName = dto.fullName.trim();
+        existing.email = existing.email ?? email;
+        existing.passwordHash = passwordHash;
+        existing.status = UserStatus.ACTIVE;
+        if (!existing.roles.includes(Role.VENDOR)) {
+          existing.roles = [...existing.roles, Role.VENDOR];
+        }
+        await manager.save(existing);
+        await this.createVendorProfile(manager, existing.id, phone);
+        return existing;
       });
-      await manager.save(newUser);
-
-      const vendor = manager.create(Vendor, {
-        userId: newUser.id,
-        businessName: null,
-        phone,
-        areaIds: [],
-        verificationStatus: VendorVerificationStatus.PENDING_REVIEW,
-        isAvailable: false,
-        rating: 0,
-        ratingCount: 0,
+      upgraded = true;
+    } else if (existing) {
+      // Passwordless row matched by EMAIL only (e.g. an invited/pending user) —
+      // not a guest on this phone. Treat the email as taken.
+      throw new ConflictException('An account with this email already exists');
+    } else {
+      // Brand-new vendor.
+      user = await this.dataSource.transaction(async (manager) => {
+        const newUser = manager.create(User, {
+          fullName: dto.fullName.trim(),
+          email,
+          phone,
+          passwordHash,
+          roles: [Role.VENDOR],
+          status: UserStatus.ACTIVE,
+          emailVerified: false,
+          phoneVerified: false,
+        });
+        await manager.save(newUser);
+        await this.createVendorProfile(manager, newUser.id, phone);
+        return newUser;
       });
-      await manager.save(vendor);
+    }
 
-      const wallet = manager.create(VendorEarningsWallet, {
-        vendorId: vendor.id,
-        balance: 0,
-        totalEarned: 0,
-        status: 'active',
-      });
-      await manager.save(wallet);
-
-      return newUser;
-    });
-
-    this.logger.log(`Vendor self-registered: ${user.id}`);
+    this.logger.log(
+      `Vendor ${upgraded ? 'upgraded from guest' : 'self-registered'}: ${user.id}`,
+    );
 
     // Referral: issue this vendor's own code + record any code they signed up with.
     try {

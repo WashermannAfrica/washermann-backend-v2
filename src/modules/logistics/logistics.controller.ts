@@ -27,6 +27,14 @@ class VendorLogisticsDto {
 
   @ApiPropertyOptional() @IsOptional() @IsDateString() scheduledPickupAt?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) note?: string;
+
+  @ApiPropertyOptional({
+    enum: ['on_creation', 'on_arrival'],
+    description:
+      "When the leg is paid: 'on_creation' (pay to dispatch, default) or 'on_arrival' (dispatch unpaid, vendor pays self on arrival). 'on_arrival' cannot use a shared 'sponsor' payment link.",
+  })
+  @IsOptional() @IsIn(['on_creation', 'on_arrival'])
+  paymentTiming?: 'on_creation' | 'on_arrival';
 }
 
 class CustomerCollectDto {
@@ -40,9 +48,34 @@ class CustomerCollectDto {
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) note?: string;
 }
 
+class GuestLogisticsDto {
+  @ApiProperty({
+    enum: ['logistics_delivery', 'logistics_collect'],
+    description: "'logistics_delivery' = shop → customer, 'logistics_collect' = customer → shop",
+  })
+  @IsIn(['logistics_delivery', 'logistics_collect'])
+  flow: 'logistics_delivery' | 'logistics_collect';
+
+  @ApiProperty({ description: "The guest operator's shop/laundry address (origin or destination per flow)" })
+  @IsNotEmpty() @IsString() @MaxLength(1000) shopAddress: string;
+  @ApiProperty() @IsLatitude() shopLatitude: number;
+  @ApiProperty() @IsLongitude() shopLongitude: number;
+
+  @ApiProperty({ type: RecipientDto, description: 'The customer end of the trip (name, phone, address, coordinates)' })
+  @ValidateNested() @Type(() => RecipientDto) recipient: RecipientDto;
+
+  @ApiPropertyOptional() @IsOptional() @IsDateString() scheduledPickupAt?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
 class PaymentLinkDto {
   @ApiPropertyOptional({ enum: ['self', 'sponsor'], description: "'self' = the requester pays, 'sponsor' = shareable recipient link" })
   @IsOptional() @IsIn(['self', 'sponsor']) purpose?: 'self' | 'sponsor';
+}
+
+class AdminCancelDto {
+  @ApiPropertyOptional({ description: 'Reason recorded on the leg and shown in its timeline' })
+  @IsOptional() @IsString() @MaxLength(500) reason?: string;
 }
 
 type Req = { user: { sub: string } };
@@ -93,6 +126,16 @@ export class LogisticsController {
     return this.logisticsService.createCustomerCollect(req.user.sub, dto);
   }
 
+  // ─── Guest (account-less operator) ────────────────────────────────────────────
+  // Requires a session (global JwtAuthGuard) but no role — a phone-verified guest
+  // user issued a token at /guest/verify qualifies. Both endpoints are typed in.
+
+  @Post('guest')
+  @ApiOperation({ summary: 'Guest operator: book a pickup/delivery (both endpoints supplied; vendor_id null)' })
+  guest(@Body() dto: GuestLogisticsDto, @Request() req: Req) {
+    return this.logisticsService.createGuestLeg(req.user.sub, dto);
+  }
+
   // ─── Payment ──────────────────────────────────────────────────────────────────
 
   @Post(':id/pay-wallet')
@@ -123,6 +166,29 @@ export class LogisticsController {
   async delivered(@Param('id', ParseUUIDPipe) id: string, @Request() req: Req) {
     const rep = await this.repsService.findByUserId(req.user.sub);
     return this.logisticsService.repDelivered(id, rep.id);
+  }
+
+  // ─── Admin leg lifecycle (ops console) ───────────────────────────────────────
+
+  @Post(':id/admin/picked-up')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Admin: mark a scheduled leg picked up at origin' })
+  adminPickedUp(@Param('id', ParseUUIDPipe) id: string, @Request() req: Req) {
+    return this.logisticsService.adminMarkPickedUp(id, req.user.sub);
+  }
+
+  @Post(':id/admin/delivered')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Admin: mark a picked-up leg delivered (settles the leg)' })
+  adminDelivered(@Param('id', ParseUUIDPipe) id: string, @Request() req: Req) {
+    return this.logisticsService.adminMarkDelivered(id, req.user.sub);
+  }
+
+  @Post(':id/admin/cancel')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Admin: cancel a logistics leg before pickup (refunds the payer if already paid)' })
+  adminCancel(@Param('id', ParseUUIDPipe) id: string, @Body() dto: AdminCancelDto, @Request() req: Req) {
+    return this.logisticsService.adminCancel(id, req.user.sub, dto.reason ?? '');
   }
 
   // ─── Public tracking ──────────────────────────────────────────────────────────
