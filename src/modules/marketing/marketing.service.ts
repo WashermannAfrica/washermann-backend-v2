@@ -1,8 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { WaitlistSignup } from '../../database/entities/waitlist-signup.entity';
-import { WashRepApplication } from '../../database/entities/wash-rep-application.entity';
+import {
+  WashRepApplication,
+  WashRepApplicationStatus,
+} from '../../database/entities/wash-rep-application.entity';
 import { CreateWaitlistDto } from './dto/create-waitlist.dto';
 import { CreateWashRepApplicationDto } from './dto/create-wash-rep-application.dto';
 
@@ -90,5 +93,13 @@ export class MarketingService {
       take: limit,
     });
     return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
+  }
+
+  async setWashRepApplicationStatus(id: string, status: WashRepApplicationStatus) {
+    const application = await this.washRepRepo.findOne({ where: { id } });
+    if (!application) throw new NotFoundException('Application not found');
+    application.status = status;
+    await this.washRepRepo.save(application);
+    return { updated: true, status };
   }
 }
