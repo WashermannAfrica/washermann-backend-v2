@@ -29,6 +29,7 @@ import { RedisService } from '../redis/redis.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { ReferralsService } from '../referrals/referrals.service';
 import { ConsentService } from '../policies/consent.service';
+import { MarketingService } from '../marketing/marketing.service';
 import { canonicalizePhone } from '../../common/utils/phone.util';
 import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
@@ -77,6 +78,7 @@ export class AuthService {
     private notificationsService: NotificationsService,
     private referralsService: ReferralsService,
     private consentService: ConsentService,
+    private marketingService: MarketingService,
     private dataSource: DataSource,
   ) {}
 
@@ -175,6 +177,21 @@ export class AuthService {
     const user = await this.findByIdentifier(identifier);
 
     if (!user) {
+      // No account — but they may have a pending Wash Rep application. Surface
+      // that so the app shows their application status instead of "not found".
+      const application =
+        await this.marketingService.findWashRepApplicationByIdentifier(identifier);
+      if (application) {
+        return {
+          data: {
+            status: 'application',
+            application: {
+              status: application.status,
+              fullName: application.fullName,
+            },
+          },
+        };
+      }
       return { data: { status: 'not_found' } };
     }
 

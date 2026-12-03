@@ -37,6 +37,19 @@ export class WashRepApplicationsController {
     return this.marketingService.applyWashRep(dto);
   }
 
+  @Get('status')
+  @Public()
+  @ApiOperation({
+    summary: "Latest application status for an email/phone (applicant's own status screen)",
+  })
+  @ApiQuery({ name: 'identifier', required: true, type: String })
+  async status(@Query('identifier') identifier?: string) {
+    const data = await this.marketingService.findWashRepApplicationByIdentifier(
+      (identifier ?? '').trim(),
+    );
+    return { data };
+  }
+
   @Get()
   @Roles(Role.ADMIN)
   @ApiOperation({ summary: 'List Wash Rep applications (admin)' })
