@@ -102,4 +102,23 @@ export class MarketingService {
     await this.washRepRepo.save(application);
     return { updated: true, status };
   }
+
+  /**
+   * Latest application for an email or phone, for the applicant's own status
+   * screen before they have an account. Returns null when none exists.
+   */
+  async findWashRepApplicationByIdentifier(identifier: string) {
+    const id = identifier.trim();
+    if (!id) return null;
+    const application = await this.washRepRepo.findOne({
+      where: id.includes('@') ? { email: id.toLowerCase() } : { phone: id },
+      order: { createdAt: 'DESC' },
+    });
+    if (!application) return null;
+    return {
+      status: application.status,
+      fullName: application.fullName,
+      submittedAt: application.createdAt,
+    };
+  }
 }

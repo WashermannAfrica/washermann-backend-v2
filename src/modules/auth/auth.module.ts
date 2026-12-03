@@ -9,6 +9,7 @@ import { Vendor } from '../../database/entities/vendor.entity';
 import { VendorEarningsWallet } from '../../database/entities/vendor-earnings-wallet.entity';
 import { ReferralsModule } from '../referrals/referrals.module';
 import { PoliciesModule } from '../policies/policies.module';
+import { MarketingModule } from '../marketing/marketing.module';
 import { AuthController } from './auth.controller';
 import { GuestController } from './guest.controller';
 import { AuthService } from './auth.service';
@@ -31,6 +32,7 @@ import { JwtRefreshStrategy } from './strategies/jwt-refresh.strategy';
     }),
     ReferralsModule,
     PoliciesModule,
+    MarketingModule,
   ],
   controllers: [AuthController, GuestController],
   providers: [AuthService, JwtStrategy, JwtRefreshStrategy],
