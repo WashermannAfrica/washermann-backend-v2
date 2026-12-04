@@ -19,6 +19,11 @@ import { Company } from '../../database/entities/company.entity';
 import { CompanyAdmin } from '../../database/entities/company-admin.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
 import { VendorEarningsWallet } from '../../database/entities/vendor-earnings-wallet.entity';
+import { Rep } from '../../database/entities/rep.entity';
+import { RepPseudoWallet } from '../../database/entities/rep-pseudo-wallet.entity';
+import { RepStatus } from '../../common/enums/rep-status.enum';
+import { WashRepApplication } from '../../database/entities/wash-rep-application.entity';
+import { WashRepOnboarding } from '../../database/entities/wash-rep-onboarding.entity';
 import { Wallet } from '../../database/entities/wallet.entity';
 import { UserStatus } from '../../common/enums/user-status.enum';
 import { Role } from '../../common/enums/roles.enum';
@@ -217,6 +222,94 @@ export class AuthService {
     }
 
     return { data: { status: 'active', maskedContact } };
+  }
+
+  /**
+   * Turn an APPROVED Wash Rep application into a real, authenticated account by
+   * setting a password (step 1 of onboarding). Gated on the application being
+   * `accepted` and no account already existing. Returns a login-shaped payload
+   * (user + tokens) so the app signs in immediately and runs the rest of
+   * onboarding authenticated.
+   */
+  async activateWashRep(dto: { identifier: string; password: string; fullName?: string }) {
+    const identifier = dto.identifier.trim();
+    if (!identifier) throw new BadRequestException('Email or phone is required');
+
+    return this.dataSource.transaction(async (manager) => {
+      const application = await manager.getRepository(WashRepApplication).findOne({
+        where: identifier.includes('@')
+          ? { email: identifier.toLowerCase() }
+          : { phone: identifier },
+        order: { createdAt: 'DESC' },
+      });
+      if (!application) {
+        throw new NotFoundException('No application found for this contact.');
+      }
+      if (application.status !== 'accepted') {
+        throw new BadRequestException('Your application has not been approved yet.');
+      }
+
+      const existing = await manager.getRepository(User).findOne({
+        where: [
+          { email: application.email.toLowerCase() },
+          { phone: application.phone },
+        ],
+      });
+      if (existing) {
+        throw new ConflictException('An account already exists. Please log in instead.');
+      }
+
+      const passwordHash = await bcrypt.hash(dto.password, SALT_ROUNDS);
+      const user = manager.create(User, {
+        fullName: (dto.fullName ?? application.fullName).trim(),
+        email: application.email.toLowerCase().trim(),
+        phone: application.phone.trim(),
+        passwordHash,
+        roles: [Role.REP],
+        status: UserStatus.ACTIVE,
+        emailVerified: false,
+        phoneVerified: false,
+      });
+      await manager.save(user);
+
+      // Not available for assignment until onboarding is complete.
+      const rep = manager.create(Rep, {
+        userId: user.id,
+        areaIds: [],
+        phone: application.phone.trim(),
+        contractUrl: null,
+        status: RepStatus.ACTIVE,
+        isAvailable: false,
+        assignmentPriority: 100,
+        rating: 0,
+        ratingCount: 0,
+        flaggedForReview: false,
+        notes: null,
+      });
+      await manager.save(rep);
+
+      const wallet = manager.create(RepPseudoWallet, {
+        repId: rep.id,
+        balance: 0,
+        totalEarned: 0,
+        cycleStartedAt: new Date(),
+      });
+      await manager.save(wallet);
+
+      await manager.save(manager.create(WashRepOnboarding, { userId: user.id }));
+
+      const tokens = await this.generateTokenPair(user);
+      return {
+        data: {
+          user: this.sanitizeUser(user),
+          ...tokens,
+          source: 'user',
+          emailVerified: user.emailVerified,
+          phoneVerified: user.phoneVerified,
+        },
+        message: 'Account created',
+      };
+    });
   }
 
   // ─── Activate (identifier-first invite flow) ─────────────────────────────────

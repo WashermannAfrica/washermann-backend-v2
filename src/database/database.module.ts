@@ -51,6 +51,7 @@ import { PricingPackage } from './entities/pricing-package.entity';
 // ─── Marketing ──────────────────────────────────────────────────────────────────
 import { WaitlistSignup } from './entities/waitlist-signup.entity';
 import { WashRepApplication } from './entities/wash-rep-application.entity';
+import { WashRepOnboarding } from './entities/wash-rep-onboarding.entity';
 // ─── Catalogue ────────────────────────────────────────────────────────────────
 import { CatalogueCategory } from './entities/catalogue-category.entity';
 import { CatalogueSubCategory } from './entities/catalogue-subcategory.entity';
@@ -114,7 +115,7 @@ import { PolicyAcceptance } from './entities/policy-acceptance.entity';
             // Packages
             PricingPackage,
             // Marketing
-            WaitlistSignup, WashRepApplication,
+            WaitlistSignup, WashRepApplication, WashRepOnboarding,
             // Catalogue
             CatalogueCategory, CatalogueSubCategory, CatalogueItem, VendorItemSuggestion, Bag,
             Bundle, BundleLine,

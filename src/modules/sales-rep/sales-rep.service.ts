@@ -67,7 +67,7 @@ export class SalesRepService implements OnModuleInit {
 
   // ─── Seeds (admin-editable placeholders) ──────────────────────────────────────
   private async seedTutorial() {
-    if ((await this.steps.count()) > 0) return;
+    if ((await this.steps.count({ where: { audience: 'sales_rep' } })) > 0) return;
     const seed: Array<[number, string, string]> = [
       [1, 'Welcome to the Washermann Rep program', 'You earn cash for every customer and vendor you bring onto Washermann. This short course explains how it works and how you get paid.'],
       [2, 'How referrals work', 'You get a unique referral code (e.g. WM-AB12CD). When someone signs up with your code, they are permanently linked to you. A customer referral unlocks after their first completed order; a vendor referral unlocks when the vendor is approved.'],
@@ -81,7 +81,7 @@ export class SalesRepService implements OnModuleInit {
   }
 
   private async seedAssessment() {
-    if ((await this.questions.count()) > 0) return;
+    if ((await this.questions.count({ where: { audience: 'sales_rep' } })) > 0) return;
     const seed: Array<[string, string[], number]> = [
       ['When does a CUSTOMER referral become payable?', ['Immediately at signup', 'After their first completed order', 'After 30 days', 'Never'], 1],
       ['When does a VENDOR referral become payable?', ['When the vendor signs up', 'When the vendor is approved by admin', 'After the vendor’s 10th order', 'It is not payable'], 1],
@@ -247,12 +247,12 @@ export class SalesRepService implements OnModuleInit {
 
   // ─── Onboarding: tutorial + assessment ────────────────────────────────────────
   getTutorial() {
-    return this.steps.find({ where: { active: true }, order: { orderIndex: 'ASC' } });
+    return this.steps.find({ where: { active: true, audience: 'sales_rep' }, order: { orderIndex: 'ASC' } });
   }
 
   /** Questions WITHOUT the correct answer (never leak correctIndex to the rep). */
   async getAssessment() {
-    const qs = await this.questions.find({ where: { active: true }, order: { createdAt: 'ASC' } });
+    const qs = await this.questions.find({ where: { active: true, audience: 'sales_rep' }, order: { createdAt: 'ASC' } });
     return {
       passMark: PASS_MARK_PCT,
       questions: qs.map((q) => ({ id: q.id, prompt: q.prompt, options: q.options })),
@@ -268,7 +268,7 @@ export class SalesRepService implements OnModuleInit {
   async submitAssessment(userId: string, dto: SubmitAssessmentDto) {
     const profile = await this.getProfileOrThrow(userId);
 
-    const qs = await this.questions.find({ where: { active: true } });
+    const qs = await this.questions.find({ where: { active: true, audience: 'sales_rep' } });
     if (qs.length === 0) throw new BadRequestException('No assessment is configured');
 
     const answers = dto.answers ?? {};
@@ -578,7 +578,7 @@ export class SalesRepService implements OnModuleInit {
 
   // ─── Admin: content management (tutorial steps) ───────────────────────────────
   adminListSteps() {
-    return this.steps.find({ order: { orderIndex: 'ASC', createdAt: 'ASC' } });
+    return this.steps.find({ where: { audience: 'sales_rep' }, order: { orderIndex: 'ASC', createdAt: 'ASC' } });
   }
 
   createStep(dto: CreateTutorialStepDto) {
@@ -611,7 +611,7 @@ export class SalesRepService implements OnModuleInit {
 
   // ─── Admin: content management (assessment questions) ─────────────────────────
   adminListQuestions() {
-    return this.questions.find({ order: { createdAt: 'ASC' } });
+    return this.questions.find({ where: { audience: 'sales_rep' }, order: { createdAt: 'ASC' } });
   }
 
   private assertCorrectIndex(options: string[], correctIndex: number) {
