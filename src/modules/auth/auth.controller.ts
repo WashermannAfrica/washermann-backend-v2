@@ -32,8 +32,10 @@ import { VendorSignupDto } from './dto/vendor-signup.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { AllowWithoutOnboarding } from '../../common/decorators/allow-without-onboarding.decorator';
 
 @ApiTags('Auth')
+@AllowWithoutOnboarding() // auth (login/refresh/logout/check) must work pre-onboarding
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}

@@ -18,6 +18,7 @@ import {
 import { memoryStorage } from 'multer';
 import { UploadService } from './upload.service';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { AllowWithoutOnboarding } from '../../common/decorators/allow-without-onboarding.decorator';
 import { Role } from '../../common/enums/roles.enum';
 import { VendorsService } from '../vendors/vendors.service';
 import { RepsService } from '../reps/reps.service';
@@ -39,6 +40,7 @@ class UploadDocumentDto {
 const multerMemory = { storage: memoryStorage() };
 
 @ApiTags('Upload')
+@AllowWithoutOnboarding() // avatar / NIN-image uploads happen during onboarding
 @Controller('upload')
 export class UploadController {
   constructor(

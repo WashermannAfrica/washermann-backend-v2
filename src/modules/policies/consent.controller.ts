@@ -2,6 +2,7 @@ import { Body, Controller, Get, Headers, Ip, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { ConsentService } from './consent.service';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { AllowWithoutOnboarding } from '../../common/decorators/allow-without-onboarding.decorator';
 import { AcceptPoliciesDto } from './dto/policy.dto';
 
 type AuthUser = { id: string; roles: string[] };
@@ -9,6 +10,7 @@ type AuthUser = { id: string; roles: string[] };
 /** Authenticated user consent — "By signing up you agree…" capture + re-consent. */
 @ApiTags('Policies — consent')
 @ApiBearerAuth()
+@AllowWithoutOnboarding() // policy review + acceptance is an onboarding step
 @Controller('policies/consent')
 export class ConsentController {
   constructor(private readonly consent: ConsentService) {}
