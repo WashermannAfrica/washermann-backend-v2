@@ -12,6 +12,7 @@ import {
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/roles.enum';
+import { AllowWithoutOnboarding } from '../../common/decorators/allow-without-onboarding.decorator';
 import { WashRepOnboardingService } from './wash-rep-onboarding.service';
 import {
   UpdateGuarantorDto,
@@ -29,6 +30,7 @@ import {
 type AuthedReq = { user: { sub: string } };
 
 @ApiTags('Wash Rep Onboarding')
+@AllowWithoutOnboarding() // the onboarding flow itself must be reachable before completion
 @Controller('wash-rep/onboarding')
 export class WashRepOnboardingController {
   constructor(private readonly service: WashRepOnboardingService) {}
