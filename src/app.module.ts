@@ -67,6 +67,7 @@ import { SupportModule } from './modules/support/support.module';
 import { PoliciesModule } from './modules/policies/policies.module';
 import { SuspensionsModule } from './modules/suspensions/suspensions.module';
 import { PlacesModule } from './modules/places/places.module';
+import { WashRepOnboardingModule } from './modules/wash-rep-onboarding/wash-rep-onboarding.module';
 
 @Module({
   imports: [
@@ -131,6 +132,7 @@ import { PlacesModule } from './modules/places/places.module';
     PoliciesModule,
     SuspensionsModule,
     PlacesModule,
+    WashRepOnboardingModule,
   ],
 
   providers: [
