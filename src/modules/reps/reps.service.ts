@@ -20,6 +20,7 @@ import { Role } from '../../common/enums/roles.enum';
 import { LedgerSource } from '../../common/enums/ledger-source.enum';
 import { PlatformConfigService } from '../platform-config/platform-config.service';
 import { UpdateRepBankDto } from './dto/update-rep-bank.dto';
+import { UpdateRepLocationDto } from './dto/update-rep-location.dto';
 
 @Injectable()
 export class RepsService {
@@ -299,6 +300,30 @@ export class RepsService {
     rep.accountName = dto.accountName.trim();
     await this.repRepository.save(rep);
     return this.getBank(repId);
+  }
+
+  // ─── Operating location (rep-set) ──────────────────────────────────────────────
+
+  async getLocation(repId: string) {
+    const rep = await this.repRepository.findOne({ where: { id: repId } });
+    if (!rep) throw new NotFoundException('Rep not found');
+    return {
+      latitude: rep.latitude,
+      longitude: rep.longitude,
+      label: rep.locationLabel,
+      updatedAt: rep.locationUpdatedAt,
+    };
+  }
+
+  async updateLocation(repId: string, dto: UpdateRepLocationDto) {
+    const rep = await this.repRepository.findOne({ where: { id: repId } });
+    if (!rep) throw new NotFoundException('Rep not found');
+    rep.latitude = dto.latitude;
+    rep.longitude = dto.longitude;
+    rep.locationLabel = dto.label?.trim() || null;
+    rep.locationUpdatedAt = new Date();
+    await this.repRepository.save(rep);
+    return this.getLocation(repId);
   }
 
   async getLedger(repId: string, page = 1, limit = 20) {

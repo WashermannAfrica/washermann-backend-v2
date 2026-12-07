@@ -120,6 +120,26 @@ export class Rep extends BaseEntity {
   @Column({ name: 'account_name', type: 'varchar', length: 255, nullable: true })
   accountName: string | null;
 
+  // ─── Operating location (rep-set, used for proximity / assignment) ─────────────
+  // Set by the rep from the app when GPS is unavailable or they want to override
+  // it. `locationLabel` is the human-readable place for display on the dashboard.
+
+  @ApiProperty({ nullable: true, example: 6.5244, description: 'Rep operating latitude' })
+  @Column({ name: 'latitude', type: 'float', nullable: true })
+  latitude: number | null;
+
+  @ApiProperty({ nullable: true, example: 3.3792, description: 'Rep operating longitude' })
+  @Column({ name: 'longitude', type: 'float', nullable: true })
+  longitude: number | null;
+
+  @ApiProperty({ nullable: true, example: 'Yaba, Lagos' })
+  @Column({ name: 'location_label', type: 'varchar', length: 255, nullable: true })
+  locationLabel: string | null;
+
+  @ApiProperty({ nullable: true })
+  @Column({ name: 'location_updated_at', type: 'timestamp with time zone', nullable: true })
+  locationUpdatedAt: Date | null;
+
   // ─── Relations ───────────────────────────────────────────────────────────────
   @ManyToOne(() => User, { eager: false })
   @JoinColumn({ name: 'user_id' })
