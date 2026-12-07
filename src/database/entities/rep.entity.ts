@@ -104,6 +104,22 @@ export class Rep extends BaseEntity {
   @Column({ type: 'varchar', length: 1000, nullable: true })
   notes: string | null;
 
+  // ─── Payout bank account (rep self-service withdrawals) ────────────────────────
+  // Saved for prefill; the auditable snapshot of the account used for a given
+  // payout still lives on each PayoutRequest.
+
+  @ApiProperty({ nullable: true, example: '044', description: 'Paystack bank code' })
+  @Column({ name: 'bank_code', type: 'varchar', length: 20, nullable: true })
+  bankCode: string | null;
+
+  @ApiProperty({ nullable: true, example: '0123456789' })
+  @Column({ name: 'account_number', type: 'varchar', length: 20, nullable: true })
+  accountNumber: string | null;
+
+  @ApiProperty({ nullable: true, example: 'Ada Obi' })
+  @Column({ name: 'account_name', type: 'varchar', length: 255, nullable: true })
+  accountName: string | null;
+
   // ─── Relations ───────────────────────────────────────────────────────────────
   @ManyToOne(() => User, { eager: false })
   @JoinColumn({ name: 'user_id' })

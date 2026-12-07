@@ -5,12 +5,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { LessThanOrEqual, Repository } from 'typeorm';
+import { LessThanOrEqual, In, Repository } from 'typeorm';
 import { PayoutRequest } from '../../database/entities/payout-request.entity';
-import { Rep } from '../../database/entities/rep.entity';
-import { RepPseudoWallet } from '../../database/entities/rep-pseudo-wallet.entity';
-import { RepBonusTier } from '../../database/entities/rep-bonus-tier.entity';
-import { RatingEvent } from '../../database/entities/rating-event.entity';
 import { RequestPayoutDto } from './dto/request-payout.dto';
 import { PayoutStatus } from '../../common/enums/payout-status.enum';
 import { LedgerSource } from '../../common/enums/ledger-source.enum';
@@ -28,18 +24,6 @@ export class PayoutsService {
   constructor(
     @InjectRepository(PayoutRequest)
     private payoutRepository: Repository<PayoutRequest>,
-
-    @InjectRepository(Rep)
-    private repRepository: Repository<Rep>,
-
-    @InjectRepository(RepPseudoWallet)
-    private repWalletRepository: Repository<RepPseudoWallet>,
-
-    @InjectRepository(RepBonusTier)
-    private bonusTierRepository: Repository<RepBonusTier>,
-
-    @InjectRepository(RatingEvent)
-    private ratingEventRepository: Repository<RatingEvent>,
 
     private vendorsService: VendorsService,
     private repsService: RepsService,
@@ -73,6 +57,7 @@ export class PayoutsService {
     const nairaAmount = Math.round(dto.amountWP * effectiveRate * 100) / 100;
 
     const payout = this.payoutRepository.create({
+      beneficiaryType:    'vendor',
       vendorId,
       amountWP:           dto.amountWP,
       nairaAmount,
@@ -99,6 +84,66 @@ export class PayoutsService {
     return saved;
   }
 
+  // ─── Rep: request payout ───────────────────────────────────────────────────────
+
+  /**
+   * A wash rep requests a withdrawal of their commission wallet to a bank
+   * account. Reps convert WP to Naira at the global payout rate (no per-rep
+   * rate sheet). Only one open request (PENDING or HELD) is allowed at a time so
+   * a rep cannot queue requests that together exceed their balance.
+   */
+  async requestRepPayout(repId: string, dto: RequestPayoutDto) {
+    const wallet = await this.repsService.getWallet(repId);
+    if (wallet.status === 'frozen') {
+      throw new BadRequestException('Your wallet is frozen. Please contact support.');
+    }
+    if (wallet.balance < dto.amountWP) {
+      throw new BadRequestException(
+        `Insufficient balance. Available: ${wallet.balance} WP, Requested: ${dto.amountWP} WP`,
+      );
+    }
+
+    const openRequest = await this.payoutRepository.findOne({
+      where: {
+        repId,
+        status: In([PayoutStatus.PENDING, PayoutStatus.PROCESSING, PayoutStatus.HELD]),
+      },
+    });
+    if (openRequest) {
+      throw new BadRequestException(
+        'You already have a payout in progress. Please wait for it to be processed before requesting another.',
+      );
+    }
+
+    const config = await this.platformConfigService.getConfig();
+    const effectiveRate = config.payoutRateNairaPerWP;
+    const nairaAmount = Math.round(dto.amountWP * effectiveRate * 100) / 100;
+
+    const payout = this.payoutRepository.create({
+      beneficiaryType:    'rep',
+      repId,
+      amountWP:           dto.amountWP,
+      nairaAmount,
+      payoutRateSnapshot: effectiveRate,
+      bankCode:           dto.bankCode,
+      accountNumber:      dto.accountNumber,
+      accountName:        dto.accountName,
+      status:             PayoutStatus.PENDING,
+    });
+    const saved = await this.payoutRepository.save(payout);
+
+    const rep = await this.repsService.findOne(repId).catch(() => null);
+    this.notificationsService.notifyNewRepPayoutRequest({
+      repId,
+      repName:     (rep as any)?.user?.fullName ?? 'Wash rep',
+      amountWP:    dto.amountWP,
+      nairaAmount,
+      payoutId:    saved.id,
+    });
+
+    return saved;
+  }
+
   // ─── Admin: approve payout ────────────────────────────────────────────────────
 
   async approvePayout(payoutId: string, adminId: string) {
@@ -108,6 +153,8 @@ export class PayoutsService {
       throw new BadRequestException('Only pending payouts can be approved');
     }
 
+    const isRep = payout.beneficiaryType === 'rep';
+
     // Move to PROCESSING and record approval
     payout.status      = PayoutStatus.PROCESSING;
     payout.approvedBy  = adminId;
@@ -115,14 +162,24 @@ export class PayoutsService {
     payout.processedAt = new Date();
     await this.payoutRepository.save(payout);
 
-    // Debit vendor wallet first (atomic commitment before hitting Paystack)
-    await this.vendorsService.debitWallet(
-      payout.vendorId,
-      payout.amountWP,
-      LedgerSource.VENDOR_PAYOUT,
-      `Payout approved: ${payout.id}`,
-      { reference: payout.id },
-    );
+    // Debit the beneficiary wallet first (atomic commitment before hitting Paystack)
+    if (isRep) {
+      await this.repsService.debitWallet(
+        payout.repId!,
+        payout.amountWP,
+        LedgerSource.REP_PAYOUT,
+        `Payout approved: ${payout.id}`,
+        { reference: payout.id },
+      );
+    } else {
+      await this.vendorsService.debitWallet(
+        payout.vendorId!,
+        payout.amountWP,
+        LedgerSource.VENDOR_PAYOUT,
+        `Payout approved: ${payout.id}`,
+        { reference: payout.id },
+      );
+    }
 
     try {
       // 1. Create a Paystack transfer recipient for this bank account
@@ -137,7 +194,7 @@ export class PayoutsService {
       const { transferCode, status } = await this.paystackService.initiateTransfer({
         amountNaira:   payout.nairaAmount,
         recipientCode,
-        reason:        `Washermann vendor payout: ${payout.id}`,
+        reason:        `Washermann ${isRep ? 'rep' : 'vendor'} payout: ${payout.id}`,
         reference:     paystackRef,
       });
 
@@ -161,38 +218,71 @@ export class PayoutsService {
 
     await this.payoutRepository.save(payout);
 
-    // Failed transfer → automatically restore the vendor's balance (the wallet was
-    // debited up front). Reversal credit does not count toward lifetime earnings.
-    if (payout.status === PayoutStatus.FAILED) {
+    const failed = payout.status === PayoutStatus.FAILED;
+
+    // Failed transfer → automatically restore the beneficiary's balance (the
+    // wallet was debited up front). Reversal does not count toward lifetime
+    // earnings.
+    if (failed) {
       try {
-        await this.vendorsService.creditWallet(
-          payout.vendorId,
-          payout.amountWP,
-          LedgerSource.PAYOUT_REVERSAL,
-          `Payout failed — balance restored: ${payout.id}`,
-          { reference: payout.id, nairaSnapshot: payout.nairaAmount, countAsEarning: false },
-        );
+        if (isRep) {
+          await this.repsService.creditWallet(
+            payout.repId!,
+            payout.amountWP,
+            LedgerSource.PAYOUT_REVERSAL,
+            `Payout failed — balance restored: ${payout.id}`,
+            { reference: payout.id, countAsEarning: false },
+          );
+        } else {
+          await this.vendorsService.creditWallet(
+            payout.vendorId!,
+            payout.amountWP,
+            LedgerSource.PAYOUT_REVERSAL,
+            `Payout failed — balance restored: ${payout.id}`,
+            { reference: payout.id, nairaSnapshot: payout.nairaAmount, countAsEarning: false },
+          );
+        }
       } catch (recreditErr) {
         // Balance restoration MUST NOT be silently lost — flag loudly for manual fix.
         this.logger.error(
           `CRITICAL: payout ${payout.id} failed AND wallet re-credit failed (${(recreditErr as Error).message}). ` +
-          `Manually credit vendor ${payout.vendorId} with ${payout.amountWP} WP.`,
+          `Manually credit ${isRep ? 'rep' : 'vendor'} ${isRep ? payout.repId : payout.vendorId} with ${payout.amountWP} WP.`,
         );
       }
     }
 
-    // Fire payout notification
-    if (payout.status === PayoutStatus.FAILED) {
-      this.notificationsService.notifyPayoutFailed({
-        vendorId:      payout.vendorId,
+    // Fire payout notification to the beneficiary.
+    if (failed) {
+      if (isRep) {
+        this.notificationsService.notifyRepPayoutFailed({
+          repId:         payout.repId!,
+          nairaAmount:   payout.nairaAmount,
+          amountWP:      payout.amountWP,
+          failureReason: payout.failureReason ?? 'Unknown error',
+          payoutId:      payout.id,
+        });
+      } else {
+        this.notificationsService.notifyPayoutFailed({
+          vendorId:      payout.vendorId!,
+          nairaAmount:   payout.nairaAmount,
+          amountWP:      payout.amountWP,
+          failureReason: payout.failureReason ?? 'Unknown error',
+          payoutId:      payout.id,
+        });
+      }
+    } else if (isRep) {
+      this.notificationsService.notifyRepPayoutApproved({
+        repId:         payout.repId!,
         nairaAmount:   payout.nairaAmount,
         amountWP:      payout.amountWP,
-        failureReason: payout.failureReason ?? 'Unknown error',
+        accountName:   payout.accountName,
+        accountNumber: payout.accountNumber,
+        bankCode:      payout.bankCode,
         payoutId:      payout.id,
       });
     } else {
       this.notificationsService.notifyPayoutApproved({
-        vendorId:      payout.vendorId,
+        vendorId:      payout.vendorId!,
         nairaAmount:   payout.nairaAmount,
         amountWP:      payout.amountWP,
         accountName:   payout.accountName,
@@ -202,22 +292,24 @@ export class PayoutsService {
       });
     }
 
-    // Rich money audit: the admin approved (and Paystack settled/failed) a vendor
-    // cash payout. Actor = the approving admin.
-    const failed = payout.status === PayoutStatus.FAILED;
+    // Rich money audit: the admin approved (and Paystack settled/failed) a cash
+    // payout. Actor = the approving admin.
+    const who = isRep ? 'rep' : 'vendor';
     void this.audit.recordWithActor(adminId, {
       app: 'admin',
       category: 'payout',
-      action: failed ? 'payout.vendor.failed' : 'payout.vendor.approved',
+      action: failed ? `payout.${who}.failed` : `payout.${who}.approved`,
       description: failed
-        ? `Vendor payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) FAILED — ${payout.failureReason ?? 'transfer error'} (payout ${payout.id})`
-        : `Approved vendor payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) to ${payout.accountName} · ${payout.accountNumber} — status ${payout.status}`,
+        ? `${isRep ? 'Rep' : 'Vendor'} payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) FAILED — ${payout.failureReason ?? 'transfer error'} (payout ${payout.id})`
+        : `Approved ${who} payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) to ${payout.accountName} · ${payout.accountNumber} — status ${payout.status}`,
       targetType: 'payout',
       targetId: payout.id,
       targetLabel: `₦${Number(payout.nairaAmount).toLocaleString()} → ${payout.accountName}`,
       success: !failed,
       metadata: {
+        beneficiaryType: payout.beneficiaryType,
         vendorId: payout.vendorId,
+        repId: payout.repId,
         nairaAmount: Number(payout.nairaAmount),
         amountWP: Number(payout.amountWP),
         status: payout.status,
@@ -268,25 +360,43 @@ export class PayoutsService {
     payout.autoReleaseAt = this.addBusinessDays(now, config.payoutWithholdingDays ?? 10);
     await this.payoutRepository.save(payout);
 
-    this.notificationsService.notifyVendorPayoutHeld({
-      vendorId:      payout.vendorId,
-      nairaAmount:   payout.nairaAmount,
-      amountWP:      payout.amountWP,
-      reason:        payout.heldReason,
-      autoReleaseAt: payout.autoReleaseAt,
-      payoutId:      payout.id,
-    });
+    const isRep = payout.beneficiaryType === 'rep';
+    if (isRep) {
+      this.notificationsService.notifyRepPayoutHeld({
+        repId:         payout.repId!,
+        nairaAmount:   payout.nairaAmount,
+        amountWP:      payout.amountWP,
+        reason:        payout.heldReason,
+        autoReleaseAt: payout.autoReleaseAt,
+        payoutId:      payout.id,
+      });
+    } else {
+      this.notificationsService.notifyVendorPayoutHeld({
+        vendorId:      payout.vendorId!,
+        nairaAmount:   payout.nairaAmount,
+        amountWP:      payout.amountWP,
+        reason:        payout.heldReason,
+        autoReleaseAt: payout.autoReleaseAt,
+        payoutId:      payout.id,
+      });
+    }
 
     void this.audit.recordWithActor(adminId, {
       app: 'admin',
       category: 'payout',
-      action: 'payout.vendor.held',
-      description: `Withheld vendor payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) for investigation — "${payout.heldReason}" (auto-releases ${payout.autoReleaseAt.toISOString().slice(0, 10)}; payout ${payout.id})`,
+      action: `payout.${isRep ? 'rep' : 'vendor'}.held`,
+      description: `Withheld ${isRep ? 'rep' : 'vendor'} payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) for investigation — "${payout.heldReason}" (auto-releases ${payout.autoReleaseAt.toISOString().slice(0, 10)}; payout ${payout.id})`,
       targetType: 'payout',
       targetId: payout.id,
       targetLabel: `₦${Number(payout.nairaAmount).toLocaleString()} → ${payout.accountName}`,
       success: true,
-      metadata: { vendorId: payout.vendorId, reason: payout.heldReason, autoReleaseAt: payout.autoReleaseAt },
+      metadata: {
+        beneficiaryType: payout.beneficiaryType,
+        vendorId: payout.vendorId,
+        repId: payout.repId,
+        reason: payout.heldReason,
+        autoReleaseAt: payout.autoReleaseAt,
+      },
     });
 
     return payout;
@@ -310,24 +420,35 @@ export class PayoutsService {
     payout.autoReleaseAt = null;
     await this.payoutRepository.save(payout);
 
-    this.notificationsService.notifyVendorPayoutReleased({
-      vendorId:    payout.vendorId,
-      nairaAmount: payout.nairaAmount,
-      amountWP:    payout.amountWP,
-      payoutId:    payout.id,
-      auto:        mode === 'auto',
-    });
+    const isRep = payout.beneficiaryType === 'rep';
+    if (isRep) {
+      this.notificationsService.notifyRepPayoutReleased({
+        repId:       payout.repId!,
+        nairaAmount: payout.nairaAmount,
+        amountWP:    payout.amountWP,
+        payoutId:    payout.id,
+        auto:        mode === 'auto',
+      });
+    } else {
+      this.notificationsService.notifyVendorPayoutReleased({
+        vendorId:    payout.vendorId!,
+        nairaAmount: payout.nairaAmount,
+        amountWP:    payout.amountWP,
+        payoutId:    payout.id,
+        auto:        mode === 'auto',
+      });
+    }
 
     void this.audit.recordWithActor(actorId, {
       app: mode === 'auto' ? 'system' : 'admin',
       category: 'payout',
-      action: 'payout.vendor.released',
-      description: `${mode === 'auto' ? 'Auto-released' : 'Released'} withheld vendor payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) back to pending (payout ${payout.id})`,
+      action: `payout.${isRep ? 'rep' : 'vendor'}.released`,
+      description: `${mode === 'auto' ? 'Auto-released' : 'Released'} withheld ${isRep ? 'rep' : 'vendor'} payout of ₦${Number(payout.nairaAmount).toLocaleString()} (${Number(payout.amountWP).toLocaleString()} WP) back to pending (payout ${payout.id})`,
       targetType: 'payout',
       targetId: payout.id,
       targetLabel: `₦${Number(payout.nairaAmount).toLocaleString()} → ${payout.accountName}`,
       success: true,
-      metadata: { vendorId: payout.vendorId, mode },
+      metadata: { beneficiaryType: payout.beneficiaryType, vendorId: payout.vendorId, repId: payout.repId, mode },
     });
 
     return payout;
@@ -357,6 +478,8 @@ export class PayoutsService {
     page?: number;
     limit?: number;
     vendorId?: string;
+    repId?: string;
+    beneficiaryType?: 'vendor' | 'rep';
     status?: PayoutStatus;
   }) {
     const page  = Math.max(1, query.page ?? 1);
@@ -364,113 +487,51 @@ export class PayoutsService {
 
     const qb = this.payoutRepository
       .createQueryBuilder('p')
+      .leftJoin('p.vendor', 'vendor')
+      .leftJoin('vendor.user', 'vendorUser')
+      .leftJoin('p.rep', 'rep')
+      .leftJoin('rep.user', 'repUser')
+      .addSelect([
+        'vendor.id',
+        'vendor.businessName',
+        'vendorUser.fullName',
+        'rep.id',
+        'repUser.fullName',
+      ])
       .orderBy('p.createdAt', 'DESC')
       .skip((page - 1) * limit)
       .take(limit);
 
-    if (query.vendorId) qb.andWhere('p.vendorId = :v', { v: query.vendorId });
-    if (query.status)   qb.andWhere('p.status = :s', { s: query.status });
+    if (query.vendorId)        qb.andWhere('p.vendorId = :v', { v: query.vendorId });
+    if (query.repId)           qb.andWhere('p.repId = :r', { r: query.repId });
+    if (query.beneficiaryType) qb.andWhere('p.beneficiaryType = :bt', { bt: query.beneficiaryType });
+    if (query.status)          qb.andWhere('p.status = :s', { s: query.status });
 
-    const [data, total] = await qb.getManyAndCount();
+    const [rows, total] = await qb.getManyAndCount();
+
+    // Attach a display name for the admin queue without changing the stored
+    // columns the mobile apps parse. Vendors prefer their business name; reps
+    // (and vendors without one) fall back to the linked user's full name.
+    const data = rows.map((p) => ({
+      ...p,
+      beneficiaryName:
+        p.beneficiaryType === 'rep'
+          ? p.rep?.user?.fullName ?? null
+          : p.vendor?.businessName ?? p.vendor?.user?.fullName ?? null,
+    }));
+
     return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
-  }
-
-  // ─── Rep bonus cycle calculation ──────────────────────────────────────────────
-
-  /**
-   * Calculate and credit bonus for all active reps.
-   * Called by a cron job at the end of each bonus cycle.
-   *
-   * Returns a report of the cycle run.
-   */
-  async runBonusCycle(triggeredBy: string): Promise<{
-    processedReps: number;
-    totalBonusWP: number;
-    report: Array<{
-      repId: string;
-      cycleWP: number;
-      avgRating: number;
-      bonusPercent: number;
-      bonusWP: number;
-    }>;
-  }> {
-    this.logger.log(`Bonus cycle started by ${triggeredBy}`);
-
-    const config      = await this.platformConfigService.getConfig();
-    const bonusTiers  = await this.bonusTierRepository.find({
-      where: { isActive: true },
-      order: { minRating: 'DESC' },
-    });
-
-    const reps = await this.repRepository.find({ where: { status: 'active' as any } });
-    const report = [];
-    let totalBonusWP = 0;
-
-    for (const rep of reps) {
-      const wallet = await this.repWalletRepository.findOne({ where: { repId: rep.id } });
-      if (!wallet || wallet.balance === 0) continue;
-
-      // Calculate 30-day average rating for this rep
-      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-      const ratingResult = await this.ratingEventRepository
-        .createQueryBuilder('r')
-        .select('AVG(r.repScore)', 'avg')
-        .where('r.repId = :repId', { repId: rep.id })
-        .andWhere('r.submittedAt >= :since', { since: thirtyDaysAgo })
-        .andWhere('r.repScore IS NOT NULL')
-        .getRawOne();
-
-      const avgRating  = parseFloat(ratingResult.avg ?? '0');
-      const cycleWP    = wallet.balance;
-
-      // Find the matching bonus tier
-      const tier = bonusTiers.find(
-        (t) => avgRating >= t.minRating && avgRating <= t.maxRating,
-      );
-      const bonusPercent = tier?.bonusPercent ?? 0;
-      const bonusWP      = Math.floor(cycleWP * (bonusPercent / 100));
-
-      if (bonusWP > 0) {
-        await this.repsService.creditWallet(
-          rep.id,
-          bonusWP,
-          LedgerSource.REP_BONUS,
-          `Bonus cycle credit — ${config.bonusCyclePeriod} cycle`,
-          { reference: `bonus-${new Date().toISOString().slice(0, 7)}` },
-        );
-        totalBonusWP += bonusWP;
-      }
-
-      // Handle flag review if below threshold
-      if (tier?.flagReview && !rep.flaggedForReview) {
-        rep.flaggedForReview = true;
-        rep.flaggedAt        = new Date();
-        await this.repRepository.save(rep);
-        this.notificationsService.notifyRepFlaggedForReview({ repId: rep.id, rating: rep.rating });
-      }
-
-      // Reset cycle balance
-      await this.repsService.resetCycleBalance(rep.id);
-
-      report.push({ repId: rep.id, cycleWP, avgRating, bonusPercent, bonusWP });
-    }
-
-    this.logger.log(
-      `Bonus cycle complete: ${reps.length} reps processed, ${totalBonusWP} WP in bonuses distributed`,
-    );
-
-    return { processedReps: reps.length, totalBonusWP, report };
-  }
-
-  // ─── Admin: manually trigger bonus cycle ─────────────────────────────────────
-
-  async triggerBonusCycle(adminId: string) {
-    return this.runBonusCycle(adminId);
   }
 
   // ─── Vendor: own payout history ───────────────────────────────────────────────
 
   async getVendorPayouts(vendorId: string, page = 1, limit = 20) {
     return this.findAll({ page, limit, vendorId });
+  }
+
+  // ─── Rep: own payout history ───────────────────────────────────────────────────
+
+  async getRepPayouts(repId: string, page = 1, limit = 20) {
+    return this.findAll({ page, limit, repId });
   }
 }
