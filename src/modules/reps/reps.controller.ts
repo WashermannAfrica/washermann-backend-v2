@@ -17,6 +17,7 @@ import { RepsService } from './reps.service';
 import { CreateRepDto } from './dto/create-rep.dto';
 import { UpdateRepDto, UpdateRepAvailabilityDto } from './dto/update-rep.dto';
 import { UpdateRepBankDto } from './dto/update-rep-bank.dto';
+import { UpdateRepLocationDto } from './dto/update-rep-location.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/roles.enum';
 import { RepStatus } from '../../common/enums/rep-status.enum';
@@ -157,6 +158,25 @@ export class RepsController {
   ) {
     const rep = await this.repsService.findByUserId(req.user.sub);
     return this.repsService.updateBank(rep.id, dto);
+  }
+
+  @Get('me/location')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Get own operating location (rep)' })
+  async getMyLocation(@Request() req: { user: { sub: string } }) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.repsService.getLocation(rep.id);
+  }
+
+  @Patch('me/location')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Set own operating location (rep)' })
+  async updateMyLocation(
+    @Body() dto: UpdateRepLocationDto,
+    @Request() req: { user: { sub: string } },
+  ) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.repsService.updateLocation(rep.id, dto);
   }
 
   // ─── Admin: Pseudo-wallet ─────────────────────────────────────────────────────
