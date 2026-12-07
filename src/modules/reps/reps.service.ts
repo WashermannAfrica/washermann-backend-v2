@@ -18,6 +18,8 @@ import { UpdateRepDto } from './dto/update-rep.dto';
 import { RepStatus } from '../../common/enums/rep-status.enum';
 import { Role } from '../../common/enums/roles.enum';
 import { LedgerSource } from '../../common/enums/ledger-source.enum';
+import { PlatformConfigService } from '../platform-config/platform-config.service';
+import { UpdateRepBankDto } from './dto/update-rep-bank.dto';
 
 @Injectable()
 export class RepsService {
@@ -36,6 +38,7 @@ export class RepsService {
 
     private dataSource: DataSource,
     private areasService: AreasService,
+    private platformConfigService: PlatformConfigService,
   ) {}
 
   // ─── Create rep (admin only) ──────────────────────────────────────────────────
@@ -254,8 +257,48 @@ export class RepsService {
 
   async getWallet(repId: string) {
     const wallet = await this.walletRepository.findOne({ where: { repId } });
-    if (!wallet) throw new NotFoundException('Rep pseudo-wallet not found');
+    if (!wallet) throw new NotFoundException('Rep wallet not found');
     return wallet;
+  }
+
+  /**
+   * Wallet with Naira-first framing for the rep's app: reps think in ₦, so the
+   * balance and lifetime earnings are returned in Naira alongside the WP, at the
+   * global payout rate (reps have no per-rep rate sheet).
+   */
+  async getWalletView(repId: string) {
+    const wallet = await this.getWallet(repId);
+    const config = await this.platformConfigService.getConfig();
+    const rate = config.payoutRateNairaPerWP;
+    const toNaira = (wp: number) => Math.round(wp * rate * 100) / 100;
+    return {
+      ...wallet,
+      payoutRateNairaPerWP: rate,
+      balanceNaira: toNaira(wallet.balance),
+      totalEarnedNaira: toNaira(wallet.totalEarned),
+    };
+  }
+
+  // ─── Rep payout bank account (saved for prefill) ───────────────────────────────
+
+  async getBank(repId: string) {
+    const rep = await this.repRepository.findOne({ where: { id: repId } });
+    if (!rep) throw new NotFoundException('Rep not found');
+    return {
+      bankCode: rep.bankCode,
+      accountNumber: rep.accountNumber,
+      accountName: rep.accountName,
+    };
+  }
+
+  async updateBank(repId: string, dto: UpdateRepBankDto) {
+    const rep = await this.repRepository.findOne({ where: { id: repId } });
+    if (!rep) throw new NotFoundException('Rep not found');
+    rep.bankCode = dto.bankCode.trim();
+    rep.accountNumber = dto.accountNumber.trim();
+    rep.accountName = dto.accountName.trim();
+    await this.repRepository.save(rep);
+    return this.getBank(repId);
   }
 
   async getLedger(repId: string, page = 1, limit = 20) {
@@ -269,52 +312,118 @@ export class RepsService {
   }
 
   /**
-   * Credit the rep pseudo-wallet (called on order completion).
+   * Credit the rep commission wallet. Called on order completion for the
+   * commission share (`REP_EARNING`) and transport (`REP_TRANSPORT`), and for
+   * payout reversals (`PAYOUT_REVERSAL`).
+   *
+   * Atomic: the wallet row is locked (`pessimistic_write`) and the balance
+   * update + immutable ledger insert commit together.
+   *
+   * Idempotent per order: when `meta.orderId` is given, a second credit for the
+   * same `(orderId, source)` is skipped. This protects against duplicate order
+   * completions / webhook retries double-paying the rep. Reversals and manual
+   * credits (no orderId) are never skipped.
+   *
+   * `countAsEarning: false` restores a balance (e.g. a failed-payout reversal)
+   * without inflating lifetime earnings.
    */
   async creditWallet(
     repId: string,
     amount: number,
     source: LedgerSource,
     description: string,
-    meta?: { orderId?: string; reference?: string },
+    meta?: { orderId?: string; reference?: string; countAsEarning?: boolean },
   ) {
-    const wallet = await this.walletRepository.findOne({ where: { repId } });
-    if (!wallet) throw new NotFoundException('Rep pseudo-wallet not found');
+    return this.dataSource.transaction(async (manager) => {
+      const wallet = await manager.findOne(RepPseudoWallet, {
+        where: { repId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!wallet) throw new NotFoundException('Rep wallet not found');
+      if (wallet.status === 'frozen') {
+        throw new ForbiddenException('Rep wallet is frozen');
+      }
 
-    const balanceBefore = wallet.balance;
-    wallet.balance    += amount;
-    wallet.totalEarned += amount;
-    await this.walletRepository.save(wallet);
+      // Idempotency guard: never credit the same order+source twice.
+      if (meta?.orderId) {
+        const existing = await manager.findOne(RepPseudoLedgerEntry, {
+          where: { orderId: meta.orderId, source, type: 'credit' },
+        });
+        if (existing) return wallet;
+      }
 
-    const entry = this.ledgerRepository.create({
-      walletId: wallet.id,
-      repId,
-      type: 'credit',
-      amount,
-      balanceBefore,
-      balanceAfter: wallet.balance,
-      source,
-      orderId: meta?.orderId ?? null,
-      reference: meta?.reference ?? null,
-      description,
-      metadata: null,
+      const balanceBefore = wallet.balance;
+      wallet.balance += amount;
+      if (meta?.countAsEarning !== false) wallet.totalEarned += amount;
+      await manager.save(wallet);
+
+      await manager.save(
+        manager.create(RepPseudoLedgerEntry, {
+          walletId: wallet.id,
+          repId,
+          type: 'credit',
+          amount,
+          balanceBefore,
+          balanceAfter: wallet.balance,
+          source,
+          orderId: meta?.orderId ?? null,
+          reference: meta?.reference ?? null,
+          description,
+          metadata: null,
+        }),
+      );
+
+      return wallet;
     });
-    await this.ledgerRepository.save(entry);
-
-    return wallet;
   }
 
   /**
-   * Reset the pseudo-wallet balance for a new bonus cycle.
-   * Called by the bonus calculation job at cycle start.
+   * Debit the rep commission wallet (payouts). Atomic and overdraw-safe: the
+   * wallet row is locked, the balance check and decrement commit with the
+   * ledger insert so two concurrent payouts cannot both pass the check.
    */
-  async resetCycleBalance(repId: string) {
-    const wallet = await this.walletRepository.findOne({ where: { repId } });
-    if (!wallet) throw new NotFoundException('Rep pseudo-wallet not found');
+  async debitWallet(
+    repId: string,
+    amount: number,
+    source: LedgerSource,
+    description: string,
+    meta?: { reference?: string },
+  ) {
+    return this.dataSource.transaction(async (manager) => {
+      const wallet = await manager.findOne(RepPseudoWallet, {
+        where: { repId },
+        lock: { mode: 'pessimistic_write' },
+      });
+      if (!wallet) throw new NotFoundException('Rep wallet not found');
+      if (wallet.status === 'frozen') {
+        throw new ForbiddenException('Rep wallet is frozen');
+      }
+      if (wallet.balance < amount) {
+        throw new BadRequestException('Insufficient balance');
+      }
 
-    wallet.balance        = 0;
-    wallet.cycleStartedAt = new Date();
-    return this.walletRepository.save(wallet);
+      const balanceBefore = wallet.balance;
+      wallet.balance -= amount;
+      await manager.save(wallet);
+
+      await manager.save(
+        manager.create(RepPseudoLedgerEntry, {
+          walletId: wallet.id,
+          repId,
+          type: 'debit',
+          amount,
+          balanceBefore,
+          balanceAfter: wallet.balance,
+          source,
+          orderId: null,
+          reference: meta?.reference ?? null,
+          description,
+          metadata: null,
+        }),
+      );
+
+      return wallet;
+    });
   }
 
   /**

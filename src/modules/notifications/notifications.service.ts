@@ -2033,6 +2033,188 @@ export class NotificationsService {
     );
   }
 
+  // ─── Rep payout notifications ──────────────────────────────────────────────────
+  // Reps are paid commission into a withdrawable wallet. These reuse the
+  // beneficiary-neutral `payout.*.vendor` templates (the bodies greet by name and
+  // don't say "vendor"), resolved to the rep's user, so reps get the same payout
+  // notifications vendors do without duplicating every template.
+
+  /** Fire to admins when a rep requests a payout. */
+  async notifyNewRepPayoutRequest(params: {
+    repId: string;
+    repName: string;
+    amountWP: number;
+    nairaAmount: number;
+    payoutId: string;
+  }) {
+    const adminEmail = this.adminEmail();
+    const vars: Record<string, string | number> = {
+      vendorName: params.repName,
+      amountWP: params.amountWP,
+      nairaAmount: Math.round(params.nairaAmount),
+      payoutId: params.payoutId,
+    };
+
+    fire(
+      async () => {
+        if (adminEmail) {
+          await this.sendEmail('payout.new_request.admin', adminEmail, vars);
+        }
+      },
+      this.logger,
+      'payout.new_request.admin (rep)',
+    );
+  }
+
+  /** Fire when a rep's payout is approved (bank transfer initiated). */
+  async notifyRepPayoutApproved(params: {
+    repId: string;
+    nairaAmount: number;
+    amountWP: number;
+    accountName: string;
+    accountNumber: string;
+    bankCode: string;
+    payoutId: string;
+  }) {
+    const { rep, user } = await this.getRepUser(params.repId);
+    if (!rep || !user) return;
+
+    const vars: Record<string, string | number> = {
+      vendorName: user.fullName,
+      nairaAmount: Math.round(params.nairaAmount),
+      amountWP: params.amountWP,
+      accountName: params.accountName,
+      accountNumber: params.accountNumber,
+      bankCode: params.bankCode,
+      payoutId: params.payoutId,
+    };
+    const meta = { payoutId: params.payoutId };
+
+    fire(
+      async () => {
+        await Promise.all([
+          user.email && this.sendEmail('payout.approved.vendor', user.email, vars),
+          user.phone && this.sendSms('payout.approved.vendor', user.phone, vars),
+          this.sendPushToUser('payout.approved.vendor', user.id, vars, {
+            payoutId: params.payoutId,
+          }),
+          this.sendInApp('payout.approved.vendor', user.id, vars, 'payout', meta),
+        ]);
+      },
+      this.logger,
+      'payout.approved.rep',
+    );
+  }
+
+  /** Fire when a rep's payout transfer fails. */
+  async notifyRepPayoutFailed(params: {
+    repId: string;
+    nairaAmount: number;
+    amountWP: number;
+    failureReason: string;
+    payoutId: string;
+  }) {
+    const { rep, user } = await this.getRepUser(params.repId);
+    if (!rep || !user) return;
+
+    const vars: Record<string, string | number> = {
+      vendorName: user.fullName,
+      nairaAmount: Math.round(params.nairaAmount),
+      amountWP: params.amountWP,
+      failureReason: params.failureReason,
+      payoutId: params.payoutId,
+    };
+    const meta = { payoutId: params.payoutId };
+
+    fire(
+      async () => {
+        await Promise.all([
+          user.email && this.sendEmail('payout.failed.vendor', user.email, vars),
+          user.phone && this.sendSms('payout.failed.vendor', user.phone, vars),
+          this.sendPushToUser('payout.failed.vendor', user.id, vars, {
+            payoutId: params.payoutId,
+          }),
+          this.sendInApp('payout.failed.vendor', user.id, vars, 'payout', meta),
+        ]);
+      },
+      this.logger,
+      'payout.failed.rep',
+    );
+  }
+
+  /** Fire when a rep's payout is withheld for investigation. */
+  async notifyRepPayoutHeld(params: {
+    repId: string;
+    nairaAmount: number;
+    amountWP: number;
+    reason: string;
+    autoReleaseAt: Date;
+    payoutId: string;
+  }) {
+    const { rep, user } = await this.getRepUser(params.repId);
+    if (!rep || !user) return;
+
+    const vars: Record<string, string | number> = {
+      vendorName: user.fullName,
+      nairaAmount: Math.round(params.nairaAmount),
+      amountWP: params.amountWP,
+      reason: params.reason,
+      autoReleaseAt: params.autoReleaseAt.toISOString().slice(0, 10),
+      payoutId: params.payoutId,
+    };
+    const meta = { payoutId: params.payoutId };
+
+    fire(
+      async () => {
+        await Promise.all([
+          user.email && this.sendEmail('payout.held.vendor', user.email, vars),
+          user.phone && this.sendSms('payout.held.vendor', user.phone, vars),
+          this.sendPushToUser('payout.held.vendor', user.id, vars, {
+            payoutId: params.payoutId,
+          }),
+          this.sendInApp('payout.held.vendor', user.id, vars, 'payout', meta),
+        ]);
+      },
+      this.logger,
+      'payout.held.rep',
+    );
+  }
+
+  /** Fire when a rep's withheld payout is released back to pending. */
+  async notifyRepPayoutReleased(params: {
+    repId: string;
+    nairaAmount: number;
+    amountWP: number;
+    payoutId: string;
+    auto: boolean;
+  }) {
+    const { rep, user } = await this.getRepUser(params.repId);
+    if (!rep || !user) return;
+
+    const vars: Record<string, string | number> = {
+      vendorName: user.fullName,
+      nairaAmount: Math.round(params.nairaAmount),
+      amountWP: params.amountWP,
+      payoutId: params.payoutId,
+    };
+    const meta = { payoutId: params.payoutId };
+
+    fire(
+      async () => {
+        await Promise.all([
+          user.email && this.sendEmail('payout.released.vendor', user.email, vars),
+          user.phone && this.sendSms('payout.released.vendor', user.phone, vars),
+          this.sendPushToUser('payout.released.vendor', user.id, vars, {
+            payoutId: params.payoutId,
+          }),
+          this.sendInApp('payout.released.vendor', user.id, vars, 'payout', meta),
+        ]);
+      },
+      this.logger,
+      'payout.released.rep',
+    );
+  }
+
   /** Fire when a claim deduction is raised against a vendor (with response window). */
   async notifyVendorDeductionNotice(params: {
     vendorId: string;

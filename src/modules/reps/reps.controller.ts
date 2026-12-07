@@ -16,6 +16,7 @@ import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { RepsService } from './reps.service';
 import { CreateRepDto } from './dto/create-rep.dto';
 import { UpdateRepDto, UpdateRepAvailabilityDto } from './dto/update-rep.dto';
+import { UpdateRepBankDto } from './dto/update-rep-bank.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/roles.enum';
 import { RepStatus } from '../../common/enums/rep-status.enum';
@@ -111,6 +112,51 @@ export class RepsController {
   ) {
     const rep = await this.repsService.findByUserId(req.user.sub);
     return this.repsService.setAvailability(rep.id, dto.isAvailable);
+  }
+
+  // ─── Rep: own commission wallet ───────────────────────────────────────────────
+  // These `me/...` routes are declared BEFORE the admin `:id/wallet` routes so the
+  // `:id` param never captures the literal "me".
+
+  @Get('me/wallet')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Get own commission wallet (rep)' })
+  async getMyWallet(@Request() req: { user: { sub: string } }) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.repsService.getWalletView(rep.id);
+  }
+
+  @Get('me/wallet/ledger')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Get own commission wallet ledger (rep)' })
+  @ApiQuery({ name: 'page',  required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  async getMyLedger(
+    @Request() req: { user: { sub: string } },
+    @Query('page',  new DefaultValuePipe(1),  ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+  ) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.repsService.getLedger(rep.id, page, limit);
+  }
+
+  @Get('me/bank')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Get own saved payout bank account (rep)' })
+  async getMyBank(@Request() req: { user: { sub: string } }) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.repsService.getBank(rep.id);
+  }
+
+  @Patch('me/bank')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Save own payout bank account (rep)' })
+  async updateMyBank(
+    @Body() dto: UpdateRepBankDto,
+    @Request() req: { user: { sub: string } },
+  ) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.repsService.updateBank(rep.id, dto);
   }
 
   // ─── Admin: Pseudo-wallet ─────────────────────────────────────────────────────
