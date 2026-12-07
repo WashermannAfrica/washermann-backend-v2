@@ -161,6 +161,66 @@ export class PlacesService {
     };
   }
 
+  /**
+   * Reverse-geocode a coordinate to a human address. Backs the map-pin "drag to
+   * set location" flow (Places Autocomplete/Details only go text -> place, never
+   * coordinate -> address). Uses the classic Geocoding API, which shares
+   * GOOGLE_MAPS_API_KEY but must have "Geocoding API" enabled in the project.
+   * Returns empty name/placeName (not an error) when there is simply no match,
+   * so the caller can keep the coordinate and let the user type a label.
+   */
+  async reverse(lat: number, lng: number): Promise<PlaceDetail> {
+    const key = this.requireKey();
+    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+    url.searchParams.set('latlng', `${lat},${lng}`);
+    url.searchParams.set('language', 'en');
+    url.searchParams.set('region', 'ng');
+    url.searchParams.set('key', key);
+
+    const res = await this.call(url.toString(), { method: 'GET' });
+    const data = (await res.json()) as {
+      status?: string;
+      results?: {
+        formatted_address?: string;
+        address_components?: { long_name?: string; types?: string[] }[];
+      }[];
+    };
+
+    // The Geocoding API returns HTTP 200 with a status field, so success is not
+    // implied by res.ok. Treat a denied key (API not enabled / billing off) as a
+    // service outage; treat "no result" as a soft empty, not a failure.
+    if (data.status && data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
+      this.logger.warn(`Geocoding reverse status: ${data.status}`);
+      throw new ServiceUnavailableException(
+        'Could not resolve that location. Please try again.',
+      );
+    }
+
+    const top = data.results?.[0];
+    if (!top) {
+      return { placeId: '', name: '', placeName: '', latitude: lat, longitude: lng };
+    }
+
+    const comps = top.address_components ?? [];
+    const pick = (type: string) =>
+      comps.find((c) => c.types?.includes(type))?.long_name;
+    const name =
+      pick('route') ??
+      pick('neighborhood') ??
+      pick('sublocality') ??
+      pick('locality') ??
+      top.formatted_address?.split(',')[0] ??
+      '';
+
+    return {
+      placeId: '',
+      name,
+      placeName: top.formatted_address ?? name,
+      latitude: lat,
+      longitude: lng,
+    };
+  }
+
   private requireKey(): string {
     const key = this.key();
     if (!key) {

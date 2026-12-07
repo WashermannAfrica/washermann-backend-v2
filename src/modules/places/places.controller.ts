@@ -65,6 +65,23 @@ export class PlacesController {
     return { data };
   }
 
+  @Public()
+  @Get('reverse')
+  async reverse(
+    @Req() req: Request,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+  ): Promise<{ data: unknown }> {
+    await this.rateLimit(req);
+    const a = Number(lat);
+    const b = Number(lng);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) {
+      throw new BadRequestException('lat and lng are required.');
+    }
+    const data = await this.places.reverse(a, b);
+    return { data };
+  }
+
   private async rateLimit(req: Request): Promise<void> {
     const key = `${RL_PREFIX}${clientIp(req)}`;
     try {
