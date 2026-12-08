@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, LessThan, Repository } from 'typeorm';
+import { Brackets, In, LessThan, Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Rep } from '../../database/entities/rep.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
@@ -25,7 +25,11 @@ import {
   AssignmentScoringConfig,
   DEFAULT_ASSIGNMENT_SCORING,
 } from '../../database/entities/platform-config.entity';
-import { GeoPoint, proximityScore } from './assignment-scoring.util';
+import {
+  GeoPoint,
+  haversineKm,
+  proximityScore,
+} from './assignment-scoring.util';
 
 /** Priority score for a rep or vendor candidate */
 interface ScoredCandidate {
@@ -33,6 +37,33 @@ interface ScoredCandidate {
   score: number;
   /** Fairness bucket [0,1] — used to reserve one broadcast slot for the most-starved candidate. */
   fairness: number;
+}
+
+/**
+ * A ranked rep candidate shown to an admin for manual assignment. Carries the
+ * transparency fields the broadcast engine hides (distance, open load, why the
+ * engine would or would not auto-pick this rep) so a human can make the call.
+ */
+export interface RepSuggestion {
+  repId: string;
+  name: string | null;
+  phone: string | null;
+  rating: number;
+  /** On duty right now. */
+  isAvailable: boolean;
+  /** Open (non-terminal) orders currently held. */
+  openOrders: number;
+  /** At or over the configured load cap — the broadcast would skip this rep. */
+  atLoadCap: boolean;
+  /** Serves the order's own area (vs only an adjacent one). */
+  inPrimaryArea: boolean;
+  /** Km from the rep's saved operating location to the pickup; null if either is unknown. */
+  distanceKm: number | null;
+  locationLabel: string | null;
+  /** Composite assignment score (same formula the broadcast ranks by). */
+  score: number;
+  /** True when the broadcast engine would include this rep (available, in area, under cap). */
+  eligible: boolean;
 }
 
 /** Statuses that no longer occupy a provider (for open-load counting). */
@@ -712,6 +743,100 @@ export class AssignmentService {
     OrderStatus.BROADCASTING_REP,
     OrderStatus.REP_ASSIGNED,
   ];
+
+  /**
+   * Admin aid for manual rep assignment: ranked candidate reps for an order, nearest
+   * first. Unlike the broadcast pool this does NOT drop unavailable or over-loaded
+   * reps — manual assignment is the escalation used precisely when the auto-broadcast
+   * found nobody, so the admin needs to see every active rep in range, each annotated
+   * with why the engine would skip it. Candidate pool: ACTIVE reps whose service areas
+   * cover the order's area or an adjacent area. Order: eligible reps (available, under
+   * load cap, in the primary area) first, then nearest-to-pickup (reps with no saved
+   * location sink within their tier), with the composite assignment score as the
+   * tiebreaker. adminAssignRep remains the sole authority on what is actually permitted.
+   */
+  async suggestRepsForOrder(
+    orderId: string,
+    limit = 10,
+  ): Promise<RepSuggestion[]> {
+    const order = await this.orderRepository.findOne({ where: { id: orderId } });
+    if (!order) throw new NotFoundException(`Order ${orderId} not found`);
+
+    const pickup: GeoPoint | null =
+      order.pickupLatitude != null && order.pickupLongitude != null
+        ? { lat: order.pickupLatitude, lng: order.pickupLongitude }
+        : null;
+
+    // Primary area plus its adjacents form the candidate pool, matching the
+    // broadcast's own fallback reach. If the area can't be resolved, use it alone.
+    const areaIds = new Set<string>([order.areaId]);
+    try {
+      const area = await this.areasService.findOne(order.areaId);
+      for (const adj of area.adjacentAreaIds ?? []) areaIds.add(adj);
+    } catch {
+      // Area no longer resolvable — fall back to the order's primary area only.
+    }
+
+    const reps = await this.repRepository
+      .createQueryBuilder('r')
+      .leftJoinAndSelect('r.user', 'u')
+      .where('r.status = :status', { status: RepStatus.ACTIVE })
+      .andWhere(
+        new Brackets((qb) => {
+          [...areaIds].forEach((aid, i) => {
+            qb.orWhere(`r.area_ids::jsonb @> :area${i}::jsonb`, {
+              [`area${i}`]: JSON.stringify([aid]),
+            });
+          });
+        }),
+      )
+      .getMany();
+
+    if (reps.length === 0) return [];
+
+    const cfg = await this.scoringConfig();
+    const openLoad = await this.openOrderCounts(
+      'rep_id',
+      reps.map((r) => r.id),
+    );
+
+    const suggestions: RepSuggestion[] = reps.map((rep) => {
+      const load = openLoad.get(rep.id) ?? 0;
+      const inPrimaryArea = (rep.areaIds ?? []).includes(order.areaId);
+      const underLoadCap = load < cfg.loadCap;
+      const distanceKm =
+        pickup && rep.latitude != null && rep.longitude != null
+          ? Math.round(
+              haversineKm(pickup, { lat: rep.latitude, lng: rep.longitude }) *
+                100,
+            ) / 100
+          : null;
+      return {
+        repId: rep.id,
+        name: rep.user?.fullName ?? null,
+        phone: rep.phone ?? rep.user?.phone ?? null,
+        rating: rep.rating,
+        isAvailable: rep.isAvailable,
+        openOrders: load,
+        atLoadCap: !underLoadCap,
+        inPrimaryArea,
+        distanceKm,
+        locationLabel: rep.locationLabel ?? null,
+        score: this.computeRepScore(rep, cfg, load, pickup).score,
+        eligible: rep.isAvailable && underLoadCap && inPrimaryArea,
+      };
+    });
+
+    suggestions.sort((a, b) => {
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      const da = a.distanceKm ?? Number.POSITIVE_INFINITY;
+      const db = b.distanceKm ?? Number.POSITIVE_INFINITY;
+      if (da !== db) return da - db;
+      return b.score - a.score;
+    });
+
+    return suggestions.slice(0, limit);
+  }
 
   async adminAssignRep(orderId: string, repId: string, adminId: string) {
     const order = await this.orderRepository.findOne({
