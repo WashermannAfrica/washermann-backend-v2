@@ -25,6 +25,7 @@ import {
   AssignmentScoringConfig,
   DEFAULT_ASSIGNMENT_SCORING,
 } from '../../database/entities/platform-config.entity';
+import { GeoPoint, proximityScore } from './assignment-scoring.util';
 
 /** Priority score for a rep or vendor candidate */
 interface ScoredCandidate {
@@ -262,8 +263,15 @@ export class AssignmentService {
     });
     const notifiedIds = notified.map((b) => b.targetId);
 
+    // Pickup point for the proximity term — null when the order has no coords,
+    // in which case every candidate scores a neutral proximity (see computeRepScore).
+    const pickup: GeoPoint | null =
+      order.pickupLatitude != null && order.pickupLongitude != null
+        ? { lat: order.pickupLatitude, lng: order.pickupLongitude }
+        : null;
+
     // Score available reps in the area
-    const candidates = await this.scoreReps(areaId, notifiedIds, orderId);
+    const candidates = await this.scoreReps(areaId, notifiedIds, pickup);
 
     if (candidates.length === 0) {
       // Try adjacent areas
@@ -272,7 +280,7 @@ export class AssignmentService {
         const adjacentCandidates = await this.scoreReps(
           adjacentId,
           notifiedIds,
-          orderId,
+          pickup,
         );
         if (adjacentCandidates.length > 0) {
           await this.broadcastReps(orderId, adjacentId, batchNumber);
@@ -808,7 +816,8 @@ export class AssignmentService {
     if (isLogisticsFlow(order.flow)) {
       await this.startVendorAssignment(order.id);
       return (
-        (await this.orderRepository.findOne({ where: { id: orderId } })) ?? order
+        (await this.orderRepository.findOne({ where: { id: orderId } })) ??
+        order
       );
     }
 
@@ -900,8 +909,10 @@ export class AssignmentService {
   private async scoreReps(
     areaId: string,
     excludeIds: string[],
-    orderId: string,
+    pickup: GeoPoint | null,
   ): Promise<ScoredCandidate[]> {
+    // The area filter GATES eligibility; proximity (via pickup) only orders the
+    // eligible reps inside computeRepScore — the hybrid allocation model.
     const qb = this.repRepository
       .createQueryBuilder('r')
       .where('r.is_available = true')
@@ -923,7 +934,9 @@ export class AssignmentService {
 
     const scored = reps
       .filter((rep) => (openLoad.get(rep.id) ?? 0) < cfg.loadCap) // hard load cap
-      .map((rep) => this.computeRepScore(rep, cfg, openLoad.get(rep.id) ?? 0))
+      .map((rep) =>
+        this.computeRepScore(rep, cfg, openLoad.get(rep.id) ?? 0, pickup),
+      )
       .sort((a, b) => b.score - a.score);
 
     return this.applyFairnessSlot(scored, cfg);
@@ -1042,6 +1055,7 @@ export class AssignmentService {
     rep: Rep,
     cfg: AssignmentScoringConfig,
     openOrders: number,
+    pickup: GeoPoint | null,
   ): ScoredCandidate {
     const windowSec = this.windowSeconds;
 
@@ -1078,6 +1092,11 @@ export class AssignmentService {
       rep.totalDeliveries,
     );
 
+    // Proximity: closer to the pickup is better. Neutral (0.5) when either the
+    // rep has no saved operating location or the order has no pickup coords, so
+    // the optional location feature never starves an otherwise-eligible rep.
+    const D = proximityScore(pickup, rep, cfg.proxCapKm);
+
     // Admin nudge retained: assignmentPriority (lower = preferred) adds up to +5 points.
     const priorityBonus =
       Math.max(0, 100 - (rep.assignmentPriority ?? 100)) / 20;
@@ -1086,7 +1105,8 @@ export class AssignmentService {
       id: rep.id,
       score:
         Math.round(
-          (100 * (cfg.wPerf * P + cfg.wLoyalty * L + cfg.wFair * F) +
+          (100 *
+            (cfg.wPerf * P + cfg.wLoyalty * L + cfg.wFair * F + cfg.wProx * D) +
             priorityBonus) *
             100,
         ) / 100,
@@ -1132,11 +1152,17 @@ export class AssignmentService {
       vendor.acceptCount,
     );
 
+    // Vendors do not use the proximity term (garments travel to them, not them
+    // to the pickup). Renormalize over the three non-proximity weights so the
+    // vendor score stays on a 0-100 scale and is independent of wProx.
+    const wSum = cfg.wPerf + cfg.wLoyalty + cfg.wFair || 1;
+
     return {
       id: vendor.id,
       score:
         Math.round(
-          100 * (cfg.wPerf * P + cfg.wLoyalty * L + cfg.wFair * F) * 100,
+          ((100 * (cfg.wPerf * P + cfg.wLoyalty * L + cfg.wFair * F)) / wSum) *
+            100,
         ) / 100,
       fairness: F,
     };
