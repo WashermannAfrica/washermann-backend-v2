@@ -7,7 +7,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Brackets, In, LessThan, Repository } from 'typeorm';
+import { Brackets, In, LessThan, Not, Repository } from 'typeorm';
 import { ConfigService } from '@nestjs/config';
 import { Rep } from '../../database/entities/rep.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
@@ -20,6 +20,7 @@ import { VendorVerificationStatus } from '../../common/enums/vendor-verification
 import { AreasService } from '../areas/areas.service';
 import { OrdersService } from '../orders/orders.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { AssignmentGateway } from './assignment.gateway';
 import { PlatformConfigService } from '../platform-config/platform-config.service';
 import {
   AssignmentScoringConfig,
@@ -98,6 +99,7 @@ export class AssignmentService {
     private notificationsService: NotificationsService,
     private configService: ConfigService,
     private platformConfigService: PlatformConfigService,
+    private assignmentGateway: AssignmentGateway,
   ) {}
 
   /**
@@ -378,6 +380,13 @@ export class AssignmentService {
         scheduledPickupAt,
         orderId,
       });
+      // Foreground accelerator: nudge the rep's app to refresh its pending queue now
+      // instead of on its next fallback poll. FCM (above) still covers the background.
+      this.assignmentGateway.emitRepRequestNew(candidate.id, {
+        orderId,
+        orderRef: order.reference,
+        expiresAt,
+      });
     }
   }
 
@@ -406,6 +415,18 @@ export class AssignmentService {
     broadcast.respondedAt = new Date();
     await this.broadcastRepository.save(broadcast);
 
+    // Capture the other reps still holding a live offer, before we cancel them, so
+    // we can push each a "removed" signal and let their app drop the card instantly.
+    const supersededReps = await this.broadcastRepository.find({
+      where: {
+        orderId,
+        targetType: 'rep',
+        status: 'pending',
+        id: Not(broadcast.id),
+      },
+      select: ['targetId'],
+    });
+
     // Cancel all other pending broadcasts for this order (rep targets)
     await this.broadcastRepository
       .createQueryBuilder()
@@ -421,6 +442,10 @@ export class AssignmentService {
         },
       )
       .execute();
+
+    for (const superseded of supersededReps) {
+      this.assignmentGateway.emitRepRequestRemoved(superseded.targetId, orderId);
+    }
 
     // Assign rep to order
     order.repId = repId;
