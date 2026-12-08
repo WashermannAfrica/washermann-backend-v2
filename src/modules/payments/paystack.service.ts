@@ -319,7 +319,8 @@ export class PaystackService {
     const paystackData = await this.paystackVerify(reference);
 
     if (paystackData.status === 'success') {
-      await this.processSuccessfulPayment(tx, paystackData);
+      const claimed = await this.claimPendingTransaction(reference, paystackData);
+      if (claimed) await this.applyChargeEffects(claimed, reference);
       const updated = await this.txRepo.findOne({ where: { reference } });
       return { data: this.sanitizeTx(updated!) };
     }
@@ -334,6 +335,51 @@ export class PaystackService {
     }
 
     return { data: this.sanitizeTx(tx) };
+  }
+
+  // ─── Verify (order-funding fallback) ──────────────────────────────────────────
+
+  /**
+   * Confirm an order-funding payment via Paystack when the webhook is delayed or
+   * missed. Called from the public funding-link route, so the reference is bound to
+   * the link's id to stop a valid link token confirming an unrelated transaction.
+   * Settlement goes through the same claim gate as the webhook, so it is safe to
+   * call alongside (or instead of) a webhook delivery.
+   */
+  async verifyOrderFunding(fundingLinkId: string, reference: string) {
+    const tx = await this.txRepo.findOne({ where: { reference } });
+    if (!tx) {
+      throw new BadRequestException('Transaction not found');
+    }
+    if ((tx.metadata?.fundingLinkId ?? null) !== fundingLinkId) {
+      throw new BadRequestException(
+        'Transaction does not belong to this funding link',
+      );
+    }
+
+    if (tx.status !== TransactionStatus.PENDING) {
+      return this.sanitizeTx(tx);
+    }
+
+    const paystackData = await this.paystackVerify(reference);
+
+    if (paystackData.status === 'success') {
+      const claimed = await this.claimPendingTransaction(reference, paystackData);
+      if (claimed) await this.applyChargeEffects(claimed, reference);
+      const updated = await this.txRepo.findOne({ where: { reference } });
+      return this.sanitizeTx(updated!);
+    }
+
+    if (
+      paystackData.status === 'failed' ||
+      paystackData.status === 'abandoned'
+    ) {
+      tx.status = TransactionStatus.FAILED;
+      tx.webhookData = paystackData;
+      await this.txRepo.save(tx);
+    }
+
+    return this.sanitizeTx(tx);
   }
 
   // ─── Webhook processor ───────────────────────────────────────────────────────
@@ -364,6 +410,26 @@ export class PaystackService {
     const reference = data.reference as string;
     if (!reference) return;
 
+    // Phase 1 — claim the transaction. Phase 2 — apply its effects. The claim is
+    // the single gate: a webhook redelivery (or a verify fallback racing it) that
+    // arrives second gets null here and does nothing.
+    const tx = await this.claimPendingTransaction(reference, data);
+    if (!tx) return;
+
+    await this.applyChargeEffects(tx, reference);
+  }
+
+  /**
+   * Atomically claim a PENDING transaction, flipping it PENDING → SUCCESS under a
+   * pessimistic row lock. Returns the claimed row to the FIRST caller only; any
+   * concurrent or later caller (webhook redelivery, verify fallback) gets null
+   * because the status is no longer PENDING. This is the one place that decides
+   * who runs applyChargeEffects, so the credit/vault/settle effects run exactly once.
+   */
+  private async claimPendingTransaction(
+    reference: string,
+    settleData: Record<string, unknown>,
+  ): Promise<PaystackTransaction | null> {
     const qr = this.dataSource.createQueryRunner();
     await qr.connect();
     await qr.startTransaction();
@@ -375,81 +441,107 @@ export class PaystackService {
       });
 
       if (!tx) {
-        this.logger.warn(`charge.success for unknown reference: ${reference}`);
-        await qr.rollbackTransaction();
-        return;
+        this.logger.warn(`claim: unknown reference ${reference}`);
+        await qr.commitTransaction();
+        return null;
       }
 
       if (tx.status !== TransactionStatus.PENDING) {
         this.logger.log(
-          `charge.success already processed for ref: ${reference} (status=${tx.status})`,
+          `claim: ref ${reference} already handled (status=${tx.status})`,
         );
-        await qr.rollbackTransaction();
-        return;
+        await qr.commitTransaction();
+        return null;
       }
 
       tx.status = TransactionStatus.SUCCESS;
-      tx.channel = (data.channel as string) ?? null;
-      tx.paystackReference = (data.id as string)?.toString() ?? null;
-      tx.webhookData = data;
+      tx.channel = (settleData.channel as string) ?? null;
+      tx.paystackReference = (settleData.id as string)?.toString() ?? null;
+      tx.webhookData = settleData;
       await qr.manager.save(PaystackTransaction, tx);
 
       await qr.commitTransaction();
-
-      // Compute WP from frozen snapshot
-      const washPoints = this.conversionRateService.koboToWashPoints(
-        tx.amountKobo,
-        { pointsPerUnit: tx.conversionRateSnapshot! } as any,
-      );
-
-      if (tx.companyId) {
-        // Company wallet top-up
-        await this.companyWalletService.credit({
-          companyId: tx.companyId,
-          amount: washPoints,
-          source: CompanyLedgerSource.TOPUP,
-          fiatAmountKobo: tx.amountKobo,
-          description: `Company WP purchase: ₦${tx.amountKobo / 100} → ${washPoints} WP`,
-          metadata: { paystackReference: tx.paystackReference, reference: tx.reference },
-        });
-      } else {
-        // User wallet top-up
-        await this.walletsService.credit({
-          userId: tx.userId,
-          amount: washPoints,
-          source: LedgerSource.TOPUP,
-          reference: tx.reference,
-          description: `Top-up: ₦${tx.amountKobo / 100} → ${washPoints} WP`,
-          conversionRateId: tx.conversionRateId,
-          conversionRateSnapshot: tx.conversionRateSnapshot,
-          fiatAmountKobo: tx.amountKobo,
-          fiatCurrency: tx.currency,
-          metadata: { paystackReference: tx.paystackReference },
-        });
-      }
-
-      // Debit vault if vaultId present
-      if (tx.vaultId) {
-        await this.vaultsService.debitVault(tx.vaultId, washPoints);
-      }
-
-      await this.txRepo.update(tx.id, { washPointsCredited: washPoints });
-
-      // If this payment funds an order, confirm that order now.
-      await this.settleOrderFundingIfAny(tx);
-
-      this.logger.log(
-        `charge.success processed: ref=${reference} | ${washPoints} WP | user=${tx.userId} | company=${tx.companyId ?? 'n/a'} | vault=${tx.vaultId ?? 'n/a'}`,
-      );
+      return tx;
     } catch (err) {
-      await qr.rollbackTransaction();
+      // Only roll back while the transaction is still open. After a successful
+      // commit it is NOT — calling rollback here would itself throw ("Transaction
+      // is not started yet...") and mask the real error. Guard against that.
+      if (qr.isTransactionActive) await qr.rollbackTransaction();
       this.logger.error(
-        `Error processing charge.success for ref ${reference}: ${(err as Error).message}`,
+        `claim: failed to claim ref ${reference}: ${(err as Error).message}`,
       );
       throw err;
     } finally {
       await qr.release();
     }
+  }
+
+  /**
+   * Credit the WashPoints a successful charge bought, debit the funding vault, and
+   * settle any order the charge funded. Shared by the webhook (onChargeSuccess) and
+   * the mobile verify fallback (processSuccessfulPayment) so both behave identically.
+   *
+   * The transaction row is already marked SUCCESS by the caller, so this is not
+   * retried by a webhook redelivery; a failure here is logged and rethrown for
+   * follow-up/reconciliation rather than silently stranding the payment.
+   */
+  private async applyChargeEffects(
+    tx: PaystackTransaction,
+    reference: string,
+  ): Promise<void> {
+    // WP from the frozen rate snapshot. walletsService.credit rejects a non-positive
+    // amount, so a null/zero snapshot surfaces as a clear error instead of a 0 credit.
+    const washPoints = this.conversionRateService.koboToWashPoints(
+      tx.amountKobo,
+      { pointsPerUnit: tx.conversionRateSnapshot! } as any,
+    );
+
+    if (tx.companyId) {
+      // Ensure the company wallet exists before crediting.
+      await this.companyWalletService.getOrCreateWallet(tx.companyId);
+      await this.companyWalletService.credit({
+        companyId: tx.companyId,
+        amount: washPoints,
+        source: CompanyLedgerSource.TOPUP,
+        fiatAmountKobo: tx.amountKobo,
+        description: `Company WP purchase: ₦${tx.amountKobo / 100} → ${washPoints} WP`,
+        metadata: { paystackReference: tx.paystackReference, reference: tx.reference },
+      });
+    } else {
+      // Order-funding payers (and guests) may never have had a wallet created —
+      // unlike top-up, which ensures one at initiation. Guarantee it here, or the
+      // credit throws "Wallet not found" and the order never settles.
+      await this.walletsService.getOrCreateWallet(tx.userId);
+      await this.walletsService.credit({
+        userId: tx.userId,
+        amount: washPoints,
+        source: LedgerSource.TOPUP,
+        reference: tx.reference,
+        description: `Top-up: ₦${tx.amountKobo / 100} → ${washPoints} WP`,
+        conversionRateId: tx.conversionRateId,
+        conversionRateSnapshot: tx.conversionRateSnapshot,
+        fiatAmountKobo: tx.amountKobo,
+        fiatCurrency: tx.currency,
+        metadata: { paystackReference: tx.paystackReference },
+        // Keyed on tx.reference — a replay of this settlement returns the existing
+        // credit instead of crediting the wallet twice.
+        idempotent: true,
+      });
+    }
+
+    // Debit vault if vaultId present
+    if (tx.vaultId) {
+      await this.vaultsService.debitVault(tx.vaultId, washPoints);
+    }
+
+    await this.txRepo.update(tx.id, { washPointsCredited: washPoints });
+
+    // If this payment funds an order, confirm that order now.
+    await this.settleOrderFundingIfAny(tx);
+
+    this.logger.log(
+      `charge.success processed: ref=${reference} | ${washPoints} WP | user=${tx.userId} | company=${tx.companyId ?? 'n/a'} | vault=${tx.vaultId ?? 'n/a'}`,
+    );
   }
 
   private async onChargeFailed(data: Record<string, unknown>): Promise<void> {
@@ -464,57 +556,6 @@ export class PaystackService {
     await this.txRepo.save(tx);
 
     this.logger.warn(`charge.failed for ref=${reference} | user=${tx.userId}`);
-  }
-
-  private async processSuccessfulPayment(
-    tx: PaystackTransaction,
-    paystackData: Record<string, unknown>,
-  ): Promise<void> {
-    if (tx.status !== TransactionStatus.PENDING) return;
-
-    tx.status = TransactionStatus.SUCCESS;
-    tx.channel = (paystackData.channel as string) ?? null;
-    tx.paystackReference = (paystackData.id as string)?.toString() ?? null;
-    tx.webhookData = paystackData;
-    await this.txRepo.save(tx);
-
-    const washPoints = this.conversionRateService.koboToWashPoints(
-      tx.amountKobo,
-      { pointsPerUnit: tx.conversionRateSnapshot! } as any,
-    );
-
-    if (tx.companyId) {
-      await this.companyWalletService.credit({
-        companyId: tx.companyId,
-        amount: washPoints,
-        source: CompanyLedgerSource.TOPUP,
-        fiatAmountKobo: tx.amountKobo,
-        description: `Company WP purchase: ₦${tx.amountKobo / 100} → ${washPoints} WP`,
-        metadata: { paystackReference: tx.paystackReference, reference: tx.reference },
-      });
-    } else {
-      await this.walletsService.credit({
-        userId: tx.userId,
-        amount: washPoints,
-        source: LedgerSource.TOPUP,
-        reference: tx.reference,
-        description: `Top-up: ₦${tx.amountKobo / 100} → ${washPoints} WP`,
-        conversionRateId: tx.conversionRateId,
-        conversionRateSnapshot: tx.conversionRateSnapshot,
-        fiatAmountKobo: tx.amountKobo,
-        fiatCurrency: tx.currency,
-        metadata: { paystackReference: tx.paystackReference },
-      });
-    }
-
-    if (tx.vaultId) {
-      await this.vaultsService.debitVault(tx.vaultId, washPoints);
-    }
-
-    await this.txRepo.update(tx.id, { washPointsCredited: washPoints });
-
-    // If this payment funds an order, confirm that order now.
-    await this.settleOrderFundingIfAny(tx);
   }
 
   // ─── Private: Paystack API calls ──────────────────────────────────────────────

@@ -43,6 +43,11 @@ export interface CreditOptions {
   fiatAmountKobo?:         number | null;
   fiatCurrency?:           string | null;
   metadata?:               Record<string, unknown> | null;
+  // When true (and a reference is supplied), the credit is idempotent: if a
+  // credit with the same (source, reference) already exists for this wallet it is
+  // returned instead of crediting again. Used by payment settlement so a webhook
+  // redelivery or a verify-fallback racing the webhook cannot double-credit.
+  idempotent?:             boolean;
 }
 
 export interface DebitOptions {
@@ -188,13 +193,34 @@ export class WalletsService {
         throw new BadRequestException('Wallet is inactive');
       }
 
-      const balanceBefore = wallet.balance;
-      const balanceAfter  = balanceBefore + opts.amount;
+      // Idempotency: a prior credit with the same (source, reference) means this
+      // settlement already ran. We hold the wallet row lock, so a concurrent credit
+      // for the same wallet is serialized behind us and this check is reliable.
+      if (opts.idempotent && opts.reference) {
+        const existing = await qr.manager.findOne(LedgerEntry, {
+          where: {
+            walletId:  wallet.id,
+            type:      'credit',
+            source:    opts.source,
+            reference: opts.reference,
+          },
+        });
+        if (existing) {
+          await qr.commitTransaction();
+          this.logger.log(
+            `CREDIT idempotent skip → user ${opts.userId} | src=${opts.source} | ref=${opts.reference} (already credited)`,
+          );
+          return existing;
+        }
+      }
 
       // Sanity: amount must be a positive integer
       if (!Number.isInteger(opts.amount) || opts.amount <= 0) {
         throw new BadRequestException('Credit amount must be a positive integer');
       }
+
+      const balanceBefore = wallet.balance;
+      const balanceAfter  = balanceBefore + opts.amount;
 
       // Write ledger entry (immutable)
       const entry = qr.manager.create(LedgerEntry, {

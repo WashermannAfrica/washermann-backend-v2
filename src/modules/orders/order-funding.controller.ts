@@ -57,4 +57,19 @@ export class OrderFundingController {
   pay(@Param('token') token: string, @Body() dto: PayFundingLinkDto) {
     return this.fundingService.pay(token, dto);
   }
+
+  // ─── Public: confirm payment if the webhook is delayed ──────────────────────────
+
+  @Get('funding/:token/verify/:reference')
+  @Public()
+  @ApiOperation({
+    summary:
+      'Confirm a funding payment via Paystack when the webhook is delayed (public — anyone with the link)',
+  })
+  verify(
+    @Param('token') token: string,
+    @Param('reference') reference: string,
+  ) {
+    return this.fundingService.verify(token, reference);
+  }
 }
