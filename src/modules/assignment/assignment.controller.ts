@@ -1,12 +1,15 @@
 import {
   Controller,
+  DefaultValuePipe,
   Get,
   Param,
+  ParseIntPipe,
   ParseUUIDPipe,
   Post,
+  Query,
   Request,
 } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { AssignmentService } from './assignment.service';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/roles.enum';
@@ -88,6 +91,25 @@ export class AssignmentController {
   }
 
   // ─── Admin: manual assignment ─────────────────────────────────────────────────
+
+  @Get('orders/:orderId/rep-suggestions')
+  @Roles(Role.ADMIN)
+  @ApiOperation({
+    summary:
+      'Suggest candidate reps for manual assignment (admin) — nearest first, annotated',
+  })
+  @ApiQuery({
+    name: 'limit',
+    required: false,
+    description: 'Max suggestions (1-50, default 10)',
+  })
+  suggestReps(
+    @Param('orderId', ParseUUIDPipe) orderId: string,
+    @Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit: number,
+  ) {
+    const bounded = Math.min(50, Math.max(1, limit));
+    return this.assignmentService.suggestRepsForOrder(orderId, bounded);
+  }
 
   @Post('orders/:orderId/assign/rep/:repId')
   @Roles(Role.ADMIN)
