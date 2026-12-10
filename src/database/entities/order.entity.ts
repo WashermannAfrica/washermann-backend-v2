@@ -47,6 +47,19 @@ export interface LogisticsRecipient {
   longitude: number;
 }
 
+/**
+ * An off-platform vendor shop on a customer-initiated logistics leg: the vendor
+ * the customer is collecting from or sending to is not on Washermann, so there is
+ * no Vendor record. The rep and ops console use these details to reach the shop.
+ */
+export interface LogisticsCounterparty {
+  name: string;
+  phone: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+}
+
 /** True for the rep-only logistics flows. */
 export const LOGISTICS_FLOWS: OrderFlow[] = [
   'logistics_delivery',
@@ -335,6 +348,14 @@ export class Order extends BaseEntity {
   })
   @Column({ name: 'recipient', type: 'jsonb', nullable: true })
   recipient: LogisticsRecipient | null;
+
+  @ApiProperty({
+    nullable: true,
+    description:
+      'Off-platform vendor shop on a customer-initiated logistics leg (the vendor is not on Washermann)',
+  })
+  @Column({ name: 'logistics_counterparty', type: 'jsonb', nullable: true })
+  logisticsCounterparty: LogisticsCounterparty | null;
 
   @ApiProperty({
     nullable: true,

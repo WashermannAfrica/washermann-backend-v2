@@ -8,7 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
 import { makeTrackingCode, isTrackingCodeShaped } from './tracking-code.util';
-import { Order, OrderFlow, OrderPaymentTiming, LogisticsRecipient, isLogisticsFlow } from '../../database/entities/order.entity';
+import { Order, OrderFlow, OrderPaymentTiming, LogisticsRecipient, LogisticsCounterparty, isLogisticsFlow } from '../../database/entities/order.entity';
 import { OrderStatusHistory } from '../../database/entities/order-status-history.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
 import { OrderStatus } from '../../common/enums/order-status.enum';
@@ -124,6 +124,84 @@ export class LogisticsService {
   }
 
   /**
+   * Customer-initiated full booking (the mobile logistics flow). One entry point for
+   * all three services against either a platform vendor (by id, must be verified) or
+   * an off-platform vendor the customer types in (no Vendor record — stored as the
+   * leg's counterparty so the rep/ops can reach the shop):
+   *   - collect     → vendor → customer (logistics_delivery): get ready clothes back.
+   *   - send        → customer → vendor (logistics_collect): drop clothes at the shop.
+   *   - round_trip  → customer → vendor now; the return (vendor → customer) spawns on
+   *                   markReadyToDeliver (confirmed by the vendor, the customer, or admin).
+   * The customer is the owner/payer; pricing is server-computed from the two points.
+   */
+  async createCustomerBooking(
+    customerUserId: string,
+    input: {
+      service: 'collect' | 'send' | 'round_trip';
+      onPlatform: boolean;
+      vendorId?: string;
+      vendor?: { name: string; phone: string; address: string; latitude: number; longitude: number };
+      customer: { address: string; latitude: number; longitude: number };
+      scheduledPickupAt?: string;
+      note?: string;
+    },
+  ) {
+    const c = input.customer;
+    if (!(c && c.latitude != null && c.longitude != null && c.address?.trim())) {
+      throw new BadRequestException('Your address and coordinates are required');
+    }
+
+    // Resolve the vendor end: a verified platform vendor, or a typed off-platform shop.
+    let vendorRecord: Vendor | null = null;
+    let vendorCoord: Coord;
+    let vendorAddress: string;
+    let counterparty: LogisticsCounterparty | null = null;
+
+    if (input.onPlatform) {
+      if (!input.vendorId) throw new BadRequestException('Select a vendor');
+      vendorRecord = await this.requireLocatedVendor(input.vendorId);
+      vendorCoord = { latitude: vendorRecord.latitude!, longitude: vendorRecord.longitude! };
+      vendorAddress = vendorRecord.businessName ?? 'Vendor shop';
+    } else {
+      const v = input.vendor;
+      if (!v || !v.name?.trim() || !v.phone?.trim() || !v.address?.trim() || v.latitude == null || v.longitude == null) {
+        throw new BadRequestException("The vendor's name, phone, address and location are required");
+      }
+      vendorCoord = { latitude: v.latitude, longitude: v.longitude };
+      vendorAddress = v.address.trim();
+      counterparty = {
+        name: v.name.trim(),
+        phone: v.phone.trim(),
+        address: v.address.trim(),
+        latitude: v.latitude,
+        longitude: v.longitude,
+      };
+    }
+
+    const customerCoord: Coord = { latitude: c.latitude, longitude: c.longitude };
+    const customerAddress = c.address.trim();
+    const isCollect = input.service === 'collect';
+
+    return this.createLeg({
+      // collect: vendor → customer; send / round_trip: customer → vendor.
+      flow: isCollect ? 'logistics_delivery' : 'logistics_collect',
+      requesterType: 'customer',
+      ownerUserId: customerUserId,
+      vendor: vendorRecord,
+      from: isCollect ? vendorCoord : customerCoord,
+      fromAddress: isCollect ? vendorAddress : customerAddress,
+      to: isCollect ? customerCoord : vendorCoord,
+      toAddress: isCollect ? customerAddress : vendorAddress,
+      recipient: null,
+      counterparty,
+      customerAddress,
+      scheduledPickupAt: input.scheduledPickupAt,
+      note: input.note,
+      roundTrip: input.service === 'round_trip',
+    });
+  }
+
+  /**
    * Account-less guest operator (a laundry operator with no vendor account):
    * both endpoints are supplied explicitly — their shop (typed in, since there
    * is no saved Vendor record) and the customer (`recipient`). The guest's own
@@ -168,29 +246,60 @@ export class LogisticsService {
    * leg ready; this spawns the delivery leg (vendor → the same recipient) as a draft
    * to be paid and run.
    */
-  async markReadyToDeliver(collectOrderId: string, requesterUserId: string) {
+  async markReadyToDeliver(
+    collectOrderId: string,
+    requesterUserId: string,
+    opts?: { asAdmin?: boolean },
+  ) {
     const collect = await this.ordersService.findOne(collectOrderId);
-    if (collect.customerId !== requesterUserId) throw new ForbiddenException('Access denied');
+    // Owner = the leg's customer/payer (a vendor on their own leg, or a customer on a
+    // customer-initiated round trip). An admin may trigger it on anyone's behalf.
+    if (!opts?.asAdmin && collect.customerId !== requesterUserId) {
+      throw new ForbiddenException('Access denied');
+    }
     if (collect.flow !== 'logistics_collect') throw new BadRequestException('Not a collect leg');
     if (!(collect.pricingSnapshot as any)?.roundTrip) throw new BadRequestException('This leg is not part of a round trip');
-    if (!collect.recipient) throw new BadRequestException('Collect leg has no recipient on record');
+
     const existing = await this.orderRepo.findOne({ where: { parentOrderId: collect.id } });
     if (existing) return this.present(existing);
 
-    // The collect leg's owner is already proven (customerId check above); this is
-    // their own round-trip continuation, so verification is not required here.
-    const vendor = await this.loadVendorWithLocation(collect.vendorId!, false);
+    // Origin of the return (delivery) leg = the shop: a platform vendor record, or the
+    // off-platform counterparty typed in at booking.
+    const counterparty = collect.logisticsCounterparty;
+    let vendor: Vendor | null = null;
+    let fromCoord: Coord;
+    let fromAddress: string;
+    if (collect.vendorId) {
+      vendor = await this.loadVendorWithLocation(collect.vendorId, false);
+      fromCoord = { latitude: vendor.latitude!, longitude: vendor.longitude! };
+      fromAddress = vendor.businessName ?? 'Vendor shop';
+    } else if (counterparty && counterparty.latitude != null && counterparty.longitude != null) {
+      fromCoord = { latitude: counterparty.latitude, longitude: counterparty.longitude };
+      fromAddress = counterparty.address;
+    } else {
+      throw new BadRequestException('Collect leg has no shop (vendor or counterparty) on record');
+    }
+
+    // Destination = the customer end. A vendor/guest round trip carries it as `recipient`;
+    // a customer-initiated round trip returns to the customer's own pickup point.
+    const toCoord: Coord = collect.recipient
+      ? { latitude: collect.recipient.latitude, longitude: collect.recipient.longitude }
+      : { latitude: collect.pickupLatitude!, longitude: collect.pickupLongitude! };
+    const toAddress = collect.recipient?.address ?? collect.pickupAddress;
+
     await this.orderRepo.update(collect.id, { readyToDeliverAt: new Date() });
 
     return this.createLeg({
       flow: 'logistics_delivery',
-      requesterType: 'vendor',
-      ownerUserId: requesterUserId,
+      requesterType: collect.requesterType,
+      ownerUserId: collect.customerId, // the original owner/payer, even when an admin triggers
       vendor,
-      from: { latitude: vendor.latitude!, longitude: vendor.longitude! },
-      fromAddress: vendor.businessName ?? 'Vendor shop',
-      to: { latitude: collect.recipient.latitude, longitude: collect.recipient.longitude },
+      from: fromCoord,
+      fromAddress,
+      to: toCoord,
+      toAddress,
       recipient: collect.recipient,
+      counterparty,
       parentOrderId: collect.id,
     });
   }
@@ -297,7 +406,9 @@ export class LogisticsService {
     from: Coord;
     fromAddress: string;
     to: Coord;
+    toAddress?: string; // destination label when neither recipient nor customerAddress fits
     recipient: LogisticsRecipient | null;
+    counterparty?: LogisticsCounterparty | null; // off-platform vendor shop (customer-initiated)
     customerAddress?: string;
     scheduledPickupAt?: string;
     note?: string;
@@ -344,7 +455,8 @@ export class LogisticsService {
       distanceKm: leg.distanceKm,
       roundTrip: !!p.roundTrip,
       from: p.fromAddress,
-      to: p.recipient?.address ?? p.customerAddress ?? 'Destination',
+      to: p.toAddress ?? p.recipient?.address ?? p.customerAddress ?? 'Destination',
+      offPlatformVendor: !!p.counterparty,
     };
 
     const ref = this.generateReference();
@@ -377,6 +489,7 @@ export class LogisticsService {
         dropoffLatitude:          p.to.latitude,
         dropoffLongitude:         p.to.longitude,
         recipient:                p.recipient,
+        logisticsCounterparty:    p.counterparty ?? null,
         scheduledPickupAt:        p.scheduledPickupAt ? new Date(p.scheduledPickupAt) : new Date(),
         deliveryDeadline:         null,
         specialInstructions:      p.note ?? null,
@@ -423,6 +536,7 @@ export class LogisticsService {
       status: order.status,
       vendorId: order.vendorId,
       recipient: order.recipient,
+      counterparty: order.logisticsCounterparty,
       transportWp: order.transportEstimateWp,
       mobilityFeeWp: order.mobilityFeeWp,
       totalWP: order.totalWP,
