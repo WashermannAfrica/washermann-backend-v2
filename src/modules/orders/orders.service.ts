@@ -685,8 +685,15 @@ export class OrdersService {
       customerEmail: anyO.customer?.email ?? null,
       companyName: anyO.company?.name ?? null,
       areaName: anyO.area?.name ?? null,
-      vendorName: anyO.vendor?.businessName ?? anyO.vendor?.user?.fullName ?? null,
-      vendorPhone: anyO.vendor?.user?.phone ?? null,
+      // Off-platform customer bookings have no vendor record; fall back to the
+      // typed counterparty so ops/reps can still see and reach the shop.
+      vendorName:
+        anyO.vendor?.businessName ??
+        anyO.vendor?.user?.fullName ??
+        o.logisticsCounterparty?.name ??
+        null,
+      vendorPhone:
+        anyO.vendor?.user?.phone ?? o.logisticsCounterparty?.phone ?? null,
       repName: anyO.rep?.user?.fullName ?? null,
       repPhone: anyO.rep?.user?.phone ?? null,
     };

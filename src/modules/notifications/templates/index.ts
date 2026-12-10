@@ -197,6 +197,23 @@ export const vendorInviteTemplate = (data: {
   `),
 });
 
+// ─── Invite: Vendor referred by a customer ────────────────────────────────────
+export const vendorReferralInviteTemplate = (data: {
+  vendorName: string;
+  inviterName: string;
+  inviteLink: string;
+}) => ({
+  subject: `${data.inviterName} invited you to join Washermann`,
+  html: baseLayout(`
+    <p>Hi <strong>${data.vendorName}</strong>,</p>
+    <p><strong>${data.inviterName}</strong>, a Washermann customer, would like to send and receive their laundry through you on Washermann.</p>
+    <p>Join as a vendor to accept their pickups and deliveries, reach more customers, and get paid through the platform. Tap below to create your vendor account:</p>
+    ${ctaButton('Join Washermann as a Vendor', data.inviteLink)}
+    ${fallbackLink(data.inviteLink)}
+    ${expiryNote('If you did not expect this invitation, you can ignore this email.')}
+  `),
+});
+
 // ─── Invite: Platform Staff ───────────────────────────────────────────────────
 export const staffInviteTemplate = (data: {
   fullName: string;

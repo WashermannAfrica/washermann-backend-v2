@@ -23,6 +23,7 @@ import {
   employeeInviteTemplate,
   staffInviteTemplate,
   vendorInviteTemplate,
+  vendorReferralInviteTemplate,
   salesRepRejectionTemplate,
 } from './templates';
 
@@ -392,6 +393,59 @@ export class NotificationsService {
       subject: template.subject,
       html: template.html,
     });
+  }
+
+  /**
+   * Invite an off-platform vendor a customer wants to use, across any of email /
+   * WhatsApp / SMS they have contact details for. The link carries the customer's
+   * referral code so the vendor's signup is attributed to them (reward on approval).
+   * Best-effort and non-blocking: each channel is attempted independently and a
+   * channel failure is logged, never thrown — the customer's order must not depend
+   * on an invite being delivered.
+   */
+  async sendVendorReferralInvite(data: {
+    inviterName: string;
+    vendorName: string;
+    inviteLink: string;
+    phone?: string;
+    email?: string;
+    channels: Array<'email' | 'whatsapp' | 'sms'>;
+  }) {
+    const wants = (ch: 'email' | 'whatsapp' | 'sms') => data.channels.includes(ch);
+    const smsText =
+      `${data.inviterName} wants to use you as their laundry vendor on Washermann. ` +
+      `Join and get their pickups and deliveries: ${data.inviteLink}`;
+
+    const attempts: Array<Promise<unknown>> = [];
+
+    if (wants('email') && data.email) {
+      const tpl = vendorReferralInviteTemplate({
+        vendorName: data.vendorName,
+        inviterName: data.inviterName,
+        inviteLink: data.inviteLink,
+      });
+      attempts.push(
+        this.emailService
+          .send({ to: data.email, subject: tpl.subject, html: tpl.html })
+          .catch((e) => this.logger.warn(`Vendor referral invite email failed: ${e?.message ?? e}`)),
+      );
+    }
+    if (wants('whatsapp') && data.phone) {
+      attempts.push(
+        this.whatsappService
+          .send({ to: data.phone, message: smsText })
+          .catch((e) => this.logger.warn(`Vendor referral invite WhatsApp failed: ${e?.message ?? e}`)),
+      );
+    }
+    if (wants('sms') && data.phone) {
+      attempts.push(
+        this.smsService
+          .send({ to: data.phone, message: smsText })
+          .catch((e) => this.logger.warn(`Vendor referral invite SMS failed: ${e?.message ?? e}`)),
+      );
+    }
+
+    await Promise.allSettled(attempts);
   }
 
   // ═══════════════════════════════════════════════════════════════════════════

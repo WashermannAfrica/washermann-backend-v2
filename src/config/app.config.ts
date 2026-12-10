@@ -47,6 +47,7 @@ export default registerAs('app', () => ({
   appUrl: process.env.APP_URL || null, // e.g. https://dev-api.washermann.com
   deepLinkBase: process.env.DEEP_LINK_BASE || 'https://app.washermann.com',
   salesRepPortalUrl: process.env.SALES_REP_PORTAL_URL || 'http://localhost:3005',
+  vendorPortalUrl: process.env.VENDOR_PORTAL_URL || 'http://localhost:3007',
   adminPortalUrl: process.env.ADMIN_PORTAL_URL || 'http://localhost:3001',
   companyPortalUrl: process.env.COMPANY_PORTAL_URL || 'http://localhost:3002',
   landingUrl: process.env.LANDING_URL || 'http://localhost:3003',
