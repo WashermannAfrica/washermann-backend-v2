@@ -396,6 +396,55 @@ export class LogisticsService {
     };
   }
 
+  /**
+   * Rich tracking for the leg's owner (the customer who booked it): the live
+   * status, the full status-change history with timestamps, the assigned rider's
+   * name once there is one, the flow, and the scheduled pickup time. Unlike the
+   * public token endpoint this requires auth and verifies ownership, so it can
+   * safely return the rider and the timeline. Admins use the admin views.
+   */
+  async trackDetails(token: string, userId: string) {
+    const raw = (token ?? '').trim();
+    const relations = ['rep', 'rep.user'];
+    let order = await this.orderRepo.findOne({
+      where: { trackingToken: raw },
+      relations,
+    });
+    if (!order && isTrackingCodeShaped(raw) && raw !== raw.toUpperCase()) {
+      order = await this.orderRepo.findOne({
+        where: { trackingToken: raw.toUpperCase() },
+        relations,
+      });
+    }
+    if (!order || !isLogisticsFlow(order.flow)) {
+      throw new NotFoundException('Tracking link not found');
+    }
+    if (order.customerId !== userId) {
+      throw new ForbiddenException('You can only track your own orders');
+    }
+
+    const history = await this.orderRepo.manager.find(OrderStatusHistory, {
+      where: { orderId: order.id },
+      order: { createdAt: 'ASC' },
+    });
+    // One entry per status (the first time it was entered), in chronological order.
+    const seen = new Set<string>();
+    const stages = history
+      .filter((h) => !seen.has(h.toStatus) && !!seen.add(h.toStatus))
+      .map((h) => ({ status: h.toStatus, at: h.createdAt }));
+
+    const repName = order.rep?.user?.fullName?.trim() || null;
+
+    return {
+      reference: order.reference,
+      flow: order.flow,
+      status: order.status,
+      scheduledPickupAt: order.scheduledPickupAt,
+      rep: repName ? { fullName: repName } : null,
+      stages,
+    };
+  }
+
   // ─── Internals ────────────────────────────────────────────────────────────────
 
   private async createLeg(p: {

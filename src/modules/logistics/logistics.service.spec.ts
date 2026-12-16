@@ -213,4 +213,74 @@ describe('LogisticsService — customer bookings', () => {
       expect(created[0].customerId).toBe('cust-1');
     });
   });
+
+  describe('trackDetails — owner tracking payload', () => {
+    beforeEach(() => {
+      (orderRepo as any).manager = { find: jest.fn().mockResolvedValue([]) };
+    });
+
+    it('returns status, flow, schedule, rider and a de-duped chronological timeline', async () => {
+      const scheduled = new Date('2026-12-18T09:00:00Z');
+      orderRepo.findOne.mockResolvedValue({
+        id: 'o1',
+        reference: 'WM-LOG-1',
+        flow: 'logistics_delivery',
+        status: 'rep_en_route_pickup',
+        customerId: 'cust-1',
+        scheduledPickupAt: scheduled,
+        rep: { user: { fullName: 'Rider Joe' } },
+      });
+      (orderRepo as any).manager.find.mockResolvedValue([
+        { toStatus: 'pending_payment', createdAt: new Date('2026-12-17T10:00:00Z') },
+        { toStatus: 'paid', createdAt: new Date('2026-12-17T10:01:00Z') },
+        { toStatus: 'paid', createdAt: new Date('2026-12-17T10:02:00Z') }, // duplicate dropped
+        { toStatus: 'rep_assigned', createdAt: new Date('2026-12-17T10:05:00Z') },
+      ]);
+
+      const res = await service.trackDetails('WM-LOG-1', 'cust-1');
+
+      expect(res.status).toBe('rep_en_route_pickup');
+      expect(res.flow).toBe('logistics_delivery');
+      expect(res.scheduledPickupAt).toBe(scheduled);
+      expect(res.rep).toEqual({ fullName: 'Rider Joe' });
+      expect(res.stages.map((s) => s.status)).toEqual([
+        'pending_payment',
+        'paid',
+        'rep_assigned',
+      ]);
+    });
+
+    it('returns a null rider when none is assigned yet', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        id: 'o1',
+        reference: 'WM-LOG-1',
+        flow: 'logistics_collect',
+        status: 'paid',
+        customerId: 'cust-1',
+        scheduledPickupAt: null,
+        rep: null,
+      });
+      const res = await service.trackDetails('WM-LOG-1', 'cust-1');
+      expect(res.rep).toBeNull();
+    });
+
+    it('rejects a caller who does not own the leg', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        id: 'o1',
+        reference: 'WM-LOG-1',
+        flow: 'logistics_delivery',
+        status: 'paid',
+        customerId: 'someone-else',
+        rep: null,
+      });
+      await expect(service.trackDetails('WM-LOG-1', 'cust-1')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('404s an unknown token', async () => {
+      orderRepo.findOne.mockResolvedValue(null);
+      await expect(service.trackDetails('NOPE', 'cust-1')).rejects.toThrow();
+    });
+  });
 });
