@@ -136,6 +136,85 @@ export class VendorsService {
     };
   }
 
+  // ─── Customer: typeahead search washermen by business name ────────────────────
+
+  /**
+   * Name search over verified, available washermen for the customer logistics
+   * flow (find the vendor you already use, anywhere on the platform — not just
+   * nearby). Matches business name only (no owner PII is searched or returned),
+   * labels each with its served area ("Lekki Phase 1, Lagos"), and when a point
+   * is given adds a straight-line distance and orders nearest-first.
+   */
+  async searchForCustomer(params: {
+    q: string;
+    lat?: number;
+    lng?: number;
+    limit?: number;
+  }) {
+    const q = (params.q ?? '').trim();
+    const limit = Math.min(20, Math.max(1, params.limit ?? 10));
+    if (q.length < 2) {
+      return { data: { vendors: [] } };
+    }
+
+    const vendors = await this.vendorRepository
+      .createQueryBuilder('v')
+      .where('v.verification_status = :vs', {
+        vs: VendorVerificationStatus.VERIFIED,
+      })
+      .andWhere('v.is_available = true')
+      .andWhere('v.business_name ILIKE :q', { q: `%${q}%` })
+      // Headroom so distance ordering has candidates before the final trim.
+      .take(limit * 3)
+      .getMany();
+
+    // Resolve served-area labels for every matched vendor in one query.
+    const areaIds = vendors.flatMap((v) => v.areaIds ?? []);
+    const areas = await this.areasService.findManyByIds(areaIds);
+    const areaLabel = new Map(
+      areas.map((a) => [a.id, a.lga ? `${a.name}, ${a.lga}` : `${a.name}, ${a.state}`]),
+    );
+
+    const hasPoint =
+      Number.isFinite(params.lat) && Number.isFinite(params.lng);
+
+    const rows = vendors.map((v) => {
+      const distanceKm =
+        hasPoint && v.latitude != null && v.longitude != null
+          ? Math.round(
+              haversineKm(params.lat!, params.lng!, v.latitude, v.longitude) *
+                10,
+            ) / 10
+          : null;
+      const labels = (v.areaIds ?? [])
+        .map((id) => areaLabel.get(id))
+        .filter((l): l is string => !!l);
+      return {
+        id: v.id,
+        businessName: v.businessName,
+        logoUrl: v.logoUrl,
+        rating: Number(v.rating) || 0,
+        ratingCount: v.ratingCount,
+        areaLabel: labels[0] ?? null,
+        distanceKm,
+        located: distanceKm != null,
+      };
+    });
+
+    // Nearest first when we know where the customer is; otherwise best-rated,
+    // then alphabetical so the list is stable.
+    rows.sort((a, b) => {
+      if (hasPoint) {
+        if (a.located && b.located) return a.distanceKm! - b.distanceKm!;
+        if (a.located !== b.located) return a.located ? -1 : 1;
+      }
+      if (b.rating !== a.rating) return b.rating - a.rating;
+      return (a.businessName ?? '').localeCompare(b.businessName ?? '');
+    });
+
+    return { data: { vendors: rows.slice(0, limit) } };
+  }
+
   // ─── Admin: Create vendor (new user + vendor record + wallet) ─────────────────
 
   async adminCreate(dto: RegisterVendorDto, adminId: string) {
