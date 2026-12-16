@@ -68,14 +68,29 @@ export class ReceiptsService {
 
   // ─── Public API ────────────────────────────────────────────────────────────────
 
-  /** Generate (or regenerate) and store all four receipt images for a completed order. */
-  async generateForOrder(orderId: string): Promise<OrderReceipt[]> {
+  /**
+   * Generate (or regenerate) and store receipt images for an order.
+   *
+   * By default every party's receipt for the flow is produced (used at
+   * completion, when payout figures are final). Pass `only` to limit it, e.g.
+   * `['customer']` at payment time: the customer receipt is a payment receipt
+   * and is valid the moment payment is confirmed, whereas the vendor/rep/
+   * platform receipts are settlement artefacts that are only meaningful once
+   * the order completes.
+   */
+  async generateForOrder(
+    orderId: string,
+    only?: ReceiptParty[],
+  ): Promise<OrderReceipt[]> {
     const order = await this.orderRepo.findOne({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
 
     const models = await this.buildModels(order);
     const out: OrderReceipt[] = [];
-    for (const party of this.partiesForOrder(order)) {
+    const parties = only
+      ? this.partiesForOrder(order).filter((p) => only.includes(p))
+      : this.partiesForOrder(order);
+    for (const party of parties) {
       const model = models[party];
       if (!model) continue;
       const html = renderReceiptHtml(
@@ -103,10 +118,13 @@ export class ReceiptsService {
     return out;
   }
 
-  /** Fire-and-forget wrapper for the completion hook — never throws. */
-  async generateForOrderSafe(orderId: string): Promise<void> {
+  /** Fire-and-forget wrapper for the payment/completion hooks — never throws. */
+  async generateForOrderSafe(
+    orderId: string,
+    only?: ReceiptParty[],
+  ): Promise<void> {
     try {
-      await this.generateForOrder(orderId);
+      await this.generateForOrder(orderId, only);
     } catch (err) {
       this.logger.error(
         `Receipt generation failed for order ${orderId}: ${(err as Error).message}`,
