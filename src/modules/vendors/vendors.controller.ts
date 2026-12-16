@@ -104,6 +104,35 @@ export class VendorsController {
     return this.vendorsService.browseForCustomer(Number(lat), Number(lng));
   }
 
+  // ─── Customer: typeahead vendor search (name) ─────────────────────────────────
+
+  @Get('search')
+  @ApiOperation({
+    summary: 'Search verified washermen by business name (customer typeahead)',
+    description:
+      'Typeahead over verified, available washermen. Matches business name (min 2 chars); ' +
+      'returns up to `limit` results, each with its served area label, and when lat/lng are ' +
+      'given a straight-line distance with nearest-first ordering. Use a returned id as the ' +
+      'on-platform vendor for a logistics booking.',
+  })
+  @ApiQuery({ name: 'q', required: true, type: String })
+  @ApiQuery({ name: 'lat', required: false, type: Number })
+  @ApiQuery({ name: 'lng', required: false, type: Number })
+  @ApiQuery({ name: 'limit', required: false, type: Number })
+  searchVendors(
+    @Query('q') q: string,
+    @Query('lat') lat?: string,
+    @Query('lng') lng?: string,
+    @Query('limit', new DefaultValuePipe(10), ParseIntPipe) limit?: number,
+  ) {
+    return this.vendorsService.searchForCustomer({
+      q,
+      lat: lat != null && lat !== '' ? Number(lat) : undefined,
+      lng: lng != null && lng !== '' ? Number(lng) : undefined,
+      limit,
+    });
+  }
+
   // ─── Get one vendor ───────────────────────────────────────────────────────────
 
   @Get(':id')
