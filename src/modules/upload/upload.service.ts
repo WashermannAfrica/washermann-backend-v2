@@ -113,6 +113,16 @@ export class UploadService implements OnModuleInit {
     return { avatarUrl: result.secure_url, user };
   }
 
+  /** Wash Rep NIN slip/card image (onboarding). Returns the stored URL only. */
+  async uploadWashRepId(userId: string, file: Express.Multer.File) {
+    this.validateImage(file);
+    const result = await this.uploadBuffer(file.buffer, 'wash_rep_ids', `nin_${userId}`, {
+      allowedFormats: ['jpg', 'jpeg', 'png', 'webp'],
+    });
+    this.logger.log(`Wash rep ID uploaded for user ${userId}: ${result.secure_url}`);
+    return { url: result.secure_url };
+  }
+
   // ─── Blog images (covers + inline editor images) ──────────────────────────────
 
   /**

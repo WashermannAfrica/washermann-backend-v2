@@ -1,6 +1,6 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post, Put, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
-import { IsEnum, IsIn, IsNumber, IsOptional, IsBoolean, IsString } from 'class-validator';
+import { IsArray, IsEmail, IsEnum, IsIn, IsNotEmpty, IsNumber, IsOptional, IsBoolean, IsString, MaxLength } from 'class-validator';
 import { ReferralsService } from './referrals.service';
 import { Public } from '../../common/decorators/public.decorator';
 import { Roles } from '../../common/decorators/roles.decorator';
@@ -14,6 +14,14 @@ class UpsertRewardRuleDto {
   @IsOptional() @IsNumber() value?: number;
   @IsOptional() @IsNumber() vendorApprovalBonus?: number;
   @IsOptional() @IsBoolean() active?: boolean;
+}
+
+class InviteVendorDto {
+  @IsNotEmpty() @IsString() @MaxLength(160) name: string;
+  @IsNotEmpty() @IsString() @MaxLength(40) phone: string;
+  @IsOptional() @IsEmail() email?: string;
+  @IsOptional() @IsArray() @IsIn(['email', 'whatsapp', 'sms'], { each: true })
+  channels?: Array<'email' | 'whatsapp' | 'sms'>;
 }
 
 class RejectReferralDto {
@@ -55,6 +63,16 @@ export class ReferralsController {
   @ApiOperation({ summary: 'My referral code, referrals and payout summary' })
   me(@CurrentUser('id') userId: string) {
     return this.service.myReferrals(userId);
+  }
+
+  @Post('invite-vendor')
+  @ApiBearerAuth()
+  @ApiOperation({
+    summary:
+      'Invite an off-platform vendor (email / WhatsApp / SMS) with my referral code so my booking can proceed and I get credited when they join',
+  })
+  inviteVendor(@Body() dto: InviteVendorDto, @CurrentUser('id') userId: string) {
+    return this.service.inviteVendor(userId, dto);
   }
 
   @Get('user/:userId')

@@ -1,8 +1,11 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { WaitlistSignup } from '../../database/entities/waitlist-signup.entity';
-import { WashRepApplication } from '../../database/entities/wash-rep-application.entity';
+import {
+  WashRepApplication,
+  WashRepApplicationStatus,
+} from '../../database/entities/wash-rep-application.entity';
 import { CreateWaitlistDto } from './dto/create-waitlist.dto';
 import { CreateWashRepApplicationDto } from './dto/create-wash-rep-application.dto';
 
@@ -90,5 +93,32 @@ export class MarketingService {
       take: limit,
     });
     return { data, meta: { total, page, limit, pages: Math.ceil(total / limit) } };
+  }
+
+  async setWashRepApplicationStatus(id: string, status: WashRepApplicationStatus) {
+    const application = await this.washRepRepo.findOne({ where: { id } });
+    if (!application) throw new NotFoundException('Application not found');
+    application.status = status;
+    await this.washRepRepo.save(application);
+    return { updated: true, status };
+  }
+
+  /**
+   * Latest application for an email or phone, for the applicant's own status
+   * screen before they have an account. Returns null when none exists.
+   */
+  async findWashRepApplicationByIdentifier(identifier: string) {
+    const id = identifier.trim();
+    if (!id) return null;
+    const application = await this.washRepRepo.findOne({
+      where: id.includes('@') ? { email: id.toLowerCase() } : { phone: id },
+      order: { createdAt: 'DESC' },
+    });
+    if (!application) return null;
+    return {
+      status: application.status,
+      fullName: application.fullName,
+      submittedAt: application.createdAt,
+    };
   }
 }

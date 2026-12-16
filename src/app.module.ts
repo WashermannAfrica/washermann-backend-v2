@@ -25,6 +25,7 @@ import { GlobalExceptionFilter } from './common/filters/http-exception.filter';
 import { ResponseInterceptor } from './common/interceptors/response.interceptor';
 import { JwtAuthGuard } from './common/guards/jwt-auth.guard';
 import { RolesGuard } from './common/guards/roles.guard';
+import { OnboardingGuard } from './common/guards/onboarding.guard';
 
 // Modules
 import { RedisModule } from './modules/redis/redis.module';
@@ -67,11 +68,18 @@ import { SupportModule } from './modules/support/support.module';
 import { PoliciesModule } from './modules/policies/policies.module';
 import { SuspensionsModule } from './modules/suspensions/suspensions.module';
 import { PlacesModule } from './modules/places/places.module';
+import { WashRepOnboardingModule } from './modules/wash-rep-onboarding/wash-rep-onboarding.module';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { WashRepOnboarding } from './database/entities/wash-rep-onboarding.entity';
 
 @Module({
   imports: [
     // ─── Scheduler ───────────────────────────────────────────────────────────
     ScheduleModule.forRoot(),
+
+    // Repo for the global OnboardingGuard (registered below). Kept here so the
+    // guard resolves in the root module, guaranteeing it runs after JwtAuthGuard.
+    TypeOrmModule.forFeature([WashRepOnboarding]),
 
     // ─── Config ───────────────────────────────────────────────────────────────
     ConfigModule.forRoot({
@@ -131,6 +139,7 @@ import { PlacesModule } from './modules/places/places.module';
     PoliciesModule,
     SuspensionsModule,
     PlacesModule,
+    WashRepOnboardingModule,
   ],
 
   providers: [
@@ -158,6 +167,12 @@ import { PlacesModule } from './modules/places/places.module';
     {
       provide: APP_GUARD,
       useClass: RolesGuard,
+    },
+    // Global onboarding guard — blocks wash reps whose onboarding is incomplete.
+    // Order matters: it runs after JwtAuthGuard (needs req.user) and RolesGuard.
+    {
+      provide: APP_GUARD,
+      useClass: OnboardingGuard,
     },
   ],
 })

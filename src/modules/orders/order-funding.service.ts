@@ -232,6 +232,32 @@ export class OrderFundingService {
   }
 
   /**
+   * Confirm a funding payment via Paystack when the webhook is delayed or missed
+   * (public — the link token is the capability). Order funding, unlike top-up, has
+   * no logged-in payer to re-trigger settlement, so the sponsor page polls this
+   * after returning from checkout. Settlement runs through the same single-winner
+   * claim gate as the webhook, so this never double-settles.
+   */
+  async verify(token: string, reference: string) {
+    const link = await this.linkRepo.findOne({ where: { token } });
+    if (!link) throw new NotFoundException('Funding link not found');
+
+    const tx = await this.paystackService.verifyOrderFunding(link.id, reference);
+
+    const order = await this.orderRepo.findOne({ where: { id: link.orderId } });
+    const linkStatus = order ? this.effectiveStatus(link, order) : link.status;
+
+    return {
+      reference: tx.reference,
+      paymentStatus: tx.status,
+      linkStatus,
+      amountNaira: link.amountKobo / 100,
+      washPoints: link.washPointsTarget,
+      orderRef: order?.reference ?? null,
+    };
+  }
+
+  /**
    * Called by PaystackService when a funding payment settles: confirm the order
    * (debits the WP just credited into escrow, starts assignment) and mark the link paid.
    * Idempotent — a second webhook delivery is a no-op.

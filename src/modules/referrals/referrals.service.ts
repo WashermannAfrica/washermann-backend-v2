@@ -5,7 +5,9 @@ import { ReferralCode, ReferrerType, ReferredType } from '../../database/entitie
 import { Referral, RewardCurrency } from '../../database/entities/referral.entity';
 import { RewardRule } from '../../database/entities/reward-rule.entity';
 import { User } from '../../database/entities/user.entity';
+import { ConfigService } from '@nestjs/config';
 import { PlatformConfigService } from '../platform-config/platform-config.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 const CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no ambiguous 0/O/1/I
 
@@ -19,7 +21,52 @@ export class ReferralsService implements OnModuleInit {
     @InjectRepository(RewardRule) private rules: Repository<RewardRule>,
     @InjectRepository(User) private users: Repository<User>,
     private platformConfigService: PlatformConfigService,
+    private configService: ConfigService,
+    private notifications: NotificationsService,
   ) {}
+
+  // ─── Customer-triggered off-platform vendor invite ─────────────────────────────
+  /**
+   * A customer invites a vendor who is not on Washermann (so their logistics order
+   * can still proceed). The invite link carries the customer's own referral code, so
+   * when the vendor signs up with it and is later approved, the existing referral
+   * engine credits the customer (customer → vendor rule). Dispatch is best-effort and
+   * non-blocking — the order never depends on the invite being delivered.
+   */
+  async inviteVendor(
+    customerUserId: string,
+    input: { name: string; phone: string; email?: string; channels?: Array<'email' | 'whatsapp' | 'sms'> },
+  ) {
+    const inviter = await this.users.findOne({ where: { id: customerUserId } });
+    if (!inviter) throw new NotFoundException('User not found');
+
+    const code = await this.issueCode(customerUserId, 'customer');
+    // Vendors self-sign-up on the vendor portal; its /signup page reads `ref` into
+    // the referral code, which the registration then attributes to this customer.
+    const portal =
+      this.configService.get<string>('app.vendorPortalUrl') ??
+      'https://vendor.washermann.com';
+    const inviteLink = `${portal}/signup?ref=${encodeURIComponent(code.code)}`;
+
+    const channels =
+      input.channels && input.channels.length
+        ? input.channels
+        : (['email', 'whatsapp', 'sms'] as Array<'email' | 'whatsapp' | 'sms'>);
+
+    // Fire-and-forget: the customer's booking must not wait on (or fail with) delivery.
+    void this.notifications
+      .sendVendorReferralInvite({
+        inviterName: inviter.fullName?.trim() || 'A Washermann customer',
+        vendorName: input.name.trim(),
+        phone: input.phone,
+        email: input.email,
+        inviteLink,
+        channels,
+      })
+      .catch((e) => this.logger.warn(`Vendor invite dispatch failed: ${e?.message ?? e}`));
+
+    return { success: true, referralCode: code.code, channels };
+  }
 
   /** Attach referrer + referred user names/emails to a list of referrals. */
   private async withNames(list: Referral[]) {
