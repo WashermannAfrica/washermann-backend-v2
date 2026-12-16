@@ -3,7 +3,10 @@ import { registerAs } from '@nestjs/config';
 export default registerAs('paystack', () => ({
   secretKey:     process.env.PAYSTACK_SECRET_KEY     || '',
   publicKey:     process.env.PAYSTACK_PUBLIC_KEY     || '',
-  webhookSecret: process.env.PAYSTACK_WEBHOOK_SECRET || '',
+  // Paystack signs webhooks with the SECRET key, so fall back to it when a
+  // dedicated PAYSTACK_WEBHOOK_SECRET is not set — otherwise signature
+  // verification silently turns off (the insecure branch in verifyPaystackSignature).
+  webhookSecret: process.env.PAYSTACK_WEBHOOK_SECRET || process.env.PAYSTACK_SECRET_KEY || '',
   baseUrl:       'https://api.paystack.co',
   /** Minimum top-up amount in kobo (default ₦100 = 10,000 kobo) */
   minTopupKobo:  parseInt(process.env.MIN_TOPUP_KOBO  || '10000',   10),

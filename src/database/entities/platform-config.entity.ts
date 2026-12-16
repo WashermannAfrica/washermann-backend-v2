@@ -1,4 +1,10 @@
-import { Column, Entity, PrimaryGeneratedColumn, UpdateDateColumn, CreateDateColumn } from 'typeorm';
+import {
+  Column,
+  Entity,
+  PrimaryGeneratedColumn,
+  UpdateDateColumn,
+  CreateDateColumn,
+} from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { DecimalTransformer } from '../../common/transformers/column.transformers';
 
@@ -10,41 +16,57 @@ import { DecimalTransformer } from '../../common/transformers/column.transformer
  *  - 'platform_margin' / 'service_charge' are platform margin
  */
 export interface ChargeStackItem {
-  key:   string;
+  key: string;
   label: string;
-  kind:  'percent' | 'fixed';
+  kind: 'percent' | 'fixed';
   value: number;
 }
 
 /**
- * Assignment scoring config: composite = wPerf·P + wLoyalty·L + wFair·F (weights sum 1).
+ * Assignment scoring config: composite = wPerf·P + wLoyalty·L + wFair·F + wProx·D (weights sum 1).
  * All sub-signals normalize to [0,1]. Constants tune the normalizers:
  *  - satOrders: tenure log-saturation point
  *  - recencyCapH: hours idle at which the fairness recency boost maxes out
  *  - loadCap: open orders at/above which a candidate is EXCLUDED
  *  - newbieN: below this many completed jobs the newcomer boost applies
  *  - fairnessSlot: reserve 1 of the N broadcast slots for the highest-F candidate
+ *  - wProx: weight of the proximity term D (rep only). D = 1 - distanceKm/proxCapKm,
+ *    measured from the rep's saved operating location to the order's pickup point.
+ *    The area filter still GATES eligibility; proximity only ORDERS the eligible
+ *    reps (the "hybrid" model). A rep with no saved location, or an order with no
+ *    pickup coordinates, scores a neutral D = 0.5 so the optional feature never
+ *    starves a candidate. Vendors do not use proximity: their composite is
+ *    renormalized over (wPerf + wLoyalty + wFair), so vendor ranking is unaffected
+ *    by wProx.
+ *  - proxCapKm: distance (km) at which the proximity term reaches 0.
  */
 export interface AssignmentScoringConfig {
   wPerf: number;
   wLoyalty: number;
   wFair: number;
+  wProx: number;
   satOrders: number;
   recencyCapH: number;
   loadCap: number;
   newbieN: number;
   fairnessSlot: boolean;
+  proxCapKm: number;
 }
 
+// Weights sum to 1. The non-proximity split (0.4 : 0.16 : 0.24) keeps the exact
+// 0.5 : 0.2 : 0.3 P:L:F ratio vendors have always used once renormalized over
+// (1 - wProx), so introducing proximity does not change vendor behaviour.
 export const DEFAULT_ASSIGNMENT_SCORING: AssignmentScoringConfig = {
-  wPerf: 0.5,
-  wLoyalty: 0.2,
-  wFair: 0.3,
+  wPerf: 0.4,
+  wLoyalty: 0.16,
+  wFair: 0.24,
+  wProx: 0.2,
   satOrders: 200,
   recencyCapH: 48,
   loadCap: 5,
   newbieN: 10,
   fairnessSlot: true,
+  proxCapKm: 15,
 };
 
 /**
@@ -64,7 +86,8 @@ export class PlatformConfig {
   id: string;
 
   @ApiProperty({
-    description: 'Platform price offset percentage applied on top of vendor weighted average',
+    description:
+      'Platform price offset percentage applied on top of vendor weighted average',
     example: 25,
   })
   @Column({
@@ -106,7 +129,8 @@ export class PlatformConfig {
   serviceChargePercent: number;
 
   @ApiProperty({
-    description: 'Payout rate: how many Naira per WashPoint (vendor/rep payout direction)',
+    description:
+      'Payout rate: how many Naira per WashPoint (vendor/rep payout direction)',
     example: 9,
   })
   @Column({
@@ -122,7 +146,8 @@ export class PlatformConfig {
   payoutRateNairaPerWP: number;
 
   @ApiProperty({
-    description: 'Rating threshold below which a rep is flagged for admin review',
+    description:
+      'Rating threshold below which a rep is flagged for admin review',
     example: 3.5,
   })
   @Column({
@@ -149,7 +174,8 @@ export class PlatformConfig {
   bonusCyclePeriod: 'weekly' | 'monthly' | 'quarterly';
 
   @ApiProperty({
-    description: 'Hours before a delivered order is auto-completed if customer does not confirm',
+    description:
+      'Hours before a delivered order is auto-completed if customer does not confirm',
     example: 24,
   })
   @Column({
@@ -160,7 +186,8 @@ export class PlatformConfig {
   orderAutoCompleteHours: number;
 
   @ApiProperty({
-    description: 'Hours from scheduled pickup to the delivery deadline (order SLA — feeds rep on-time scoring)',
+    description:
+      'Hours from scheduled pickup to the delivery deadline (order SLA — feeds rep on-time scoring)',
     example: 48,
   })
   @Column({
@@ -171,7 +198,8 @@ export class PlatformConfig {
   orderTurnaroundHours: number;
 
   @ApiProperty({
-    description: 'Hours an unpaid draft order (PENDING_PAYMENT) is kept before it is auto-cancelled',
+    description:
+      'Hours an unpaid draft order (PENDING_PAYMENT) is kept before it is auto-cancelled',
     example: 24,
   })
   @Column({
@@ -183,23 +211,43 @@ export class PlatformConfig {
 
   // ─── Compliance / due-process windows (WS4) ────────────────────────────────────
 
-  @ApiProperty({ description: 'Business days a vendor/rep payout may be withheld for investigation before auto-release', example: 10 })
+  @ApiProperty({
+    description:
+      'Business days a vendor/rep payout may be withheld for investigation before auto-release',
+    example: 10,
+  })
   @Column({ name: 'payout_withholding_days', type: 'int', default: 10 })
   payoutWithholdingDays: number;
 
-  @ApiProperty({ description: 'Business days a vendor has to respond before a substantiated claim is deducted from earnings', example: 5 })
+  @ApiProperty({
+    description:
+      'Business days a vendor has to respond before a substantiated claim is deducted from earnings',
+    example: 5,
+  })
   @Column({ name: 'deduction_response_days', type: 'int', default: 5 })
   deductionResponseDays: number;
 
-  @ApiProperty({ description: 'Days within which a referral reward may be corrected/clawed back pre-payout', example: 60 })
+  @ApiProperty({
+    description:
+      'Days within which a referral reward may be corrected/clawed back pre-payout',
+    example: 60,
+  })
   @Column({ name: 'reward_clawback_days', type: 'int', default: 60 })
   rewardClawbackDays: number;
 
-  @ApiProperty({ description: 'Days after the first uncollected-garment notice before an order may be treated as abandoned', example: 30 })
+  @ApiProperty({
+    description:
+      'Days after the first uncollected-garment notice before an order may be treated as abandoned',
+    example: 30,
+  })
   @Column({ name: 'abandonment_days', type: 'int', default: 30 })
   abandonmentDays: number;
 
-  @ApiProperty({ description: 'Business days a vendor/rep has to respond/remedy after a suspension notice before it is enforced; also the internal-review window', example: 7 })
+  @ApiProperty({
+    description:
+      'Business days a vendor/rep has to respond/remedy after a suspension notice before it is enforced; also the internal-review window',
+    example: 7,
+  })
   @Column({ name: 'suspension_notice_days', type: 'int', default: 7 })
   suspensionNoticeDays: number;
 
@@ -207,37 +255,117 @@ export class PlatformConfig {
   // Authored in Naira (₦) — the platform's real economic unit. The engine computes
   // the fare in ₦ from these knobs, then converts to WashPoints at the live rate for
   // the WP-denominated ledger. See TransportService.
-  @ApiProperty({ description: 'Fixed transport base fare in Naira (added to the per-km amount)', example: 350 })
-  @Column({ name: 'transport_base_fare_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Fixed transport base fare in Naira (added to the per-km amount)',
+    example: 350,
+  })
+  @Column({
+    name: 'transport_base_fare_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   transportBaseFareNgn: number;
 
-  @ApiProperty({ description: 'Transport cost per km in Naira (applied to the round-trip distance)', example: 150 })
-  @Column({ name: 'transport_per_km_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Transport cost per km in Naira (applied to the round-trip distance)',
+    example: 150,
+  })
+  @Column({
+    name: 'transport_per_km_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   transportPerKmNgn: number;
 
   @ApiProperty({ description: 'Minimum transport fee in Naira', example: 0 })
-  @Column({ name: 'transport_min_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @Column({
+    name: 'transport_min_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   transportMinNgn: number;
 
-  @ApiProperty({ description: 'Maximum transport fee in Naira (0 = no cap)', example: 0 })
-  @Column({ name: 'transport_max_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description: 'Maximum transport fee in Naira (0 = no cap)',
+    example: 0,
+  })
+  @Column({
+    name: 'transport_max_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   transportMaxNgn: number;
 
-  @ApiProperty({ description: 'Which statistic to use for the checkout estimate over area vendors', enum: ['average', 'p75'], example: 'average' })
-  @Column({ name: 'transport_estimate_basis', type: 'varchar', length: 12, default: 'average' })
+  @ApiProperty({
+    description:
+      'Which statistic to use for the checkout estimate over area vendors',
+    enum: ['average', 'p75'],
+    example: 'average',
+  })
+  @Column({
+    name: 'transport_estimate_basis',
+    type: 'varchar',
+    length: 12,
+    default: 'average',
+  })
   transportEstimateBasis: 'average' | 'p75';
 
-  @ApiProperty({ description: 'Distance provider', enum: ['haversine', 'google'], example: 'haversine' })
-  @Column({ name: 'transport_distance_provider', type: 'varchar', length: 12, default: 'haversine' })
+  @ApiProperty({
+    description: 'Distance provider',
+    enum: ['haversine', 'google'],
+    example: 'haversine',
+  })
+  @Column({
+    name: 'transport_distance_provider',
+    type: 'varchar',
+    length: 12,
+    default: 'haversine',
+  })
   transportDistanceProvider: 'haversine' | 'google';
 
   // ─── Logistics / mobility (rep-only jobs) ──────────────────────────────────────
-  @ApiProperty({ description: 'Flat platform mobility fee in Naira charged per logistics leg on top of transport', example: 0 })
-  @Column({ name: 'logistics_mobility_fee_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Flat platform mobility fee in Naira charged per logistics leg on top of transport',
+    example: 0,
+  })
+  @Column({
+    name: 'logistics_mobility_fee_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   logisticsMobilityFeeNgn: number;
 
-  @ApiProperty({ description: 'Platform mobility fee as a % of the leg transport (added to the flat fee)', example: 0 })
-  @Column({ name: 'logistics_mobility_fee_percent', type: 'decimal', precision: 6, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Platform mobility fee as a % of the leg transport (added to the flat fee)',
+    example: 0,
+  })
+  @Column({
+    name: 'logistics_mobility_fee_percent',
+    type: 'decimal',
+    precision: 6,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   logisticsMobilityFeePercent: number;
 
   // ─── Logistics leg transport pricing (vendor pickup/delivery) ──────────────────
@@ -245,20 +373,54 @@ export class PlatformConfig {
   // transport): a flat base fare covers the first `includedKm`, then each extra km
   // (rounded up) adds the per-km rate. Authored in Naira; converted to WP at the live
   // rate. See TransportService.legFee.
-  @ApiProperty({ description: 'Flat logistics leg fare in Naira (covers the first includedKm)', example: 1600 })
-  @Column({ name: 'logistics_base_fare_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Flat logistics leg fare in Naira (covers the first includedKm)',
+    example: 1600,
+  })
+  @Column({
+    name: 'logistics_base_fare_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   logisticsBaseFareNgn: number;
 
-  @ApiProperty({ description: 'Logistics cost per extra km in Naira (beyond includedKm, rounded up)', example: 300 })
-  @Column({ name: 'logistics_per_km_ngn', type: 'decimal', precision: 12, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Logistics cost per extra km in Naira (beyond includedKm, rounded up)',
+    example: 300,
+  })
+  @Column({
+    name: 'logistics_per_km_ngn',
+    type: 'decimal',
+    precision: 12,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   logisticsPerKmNgn: number;
 
-  @ApiProperty({ description: 'Kilometres covered by the flat logistics base fare before per-km applies', example: 3 })
-  @Column({ name: 'logistics_included_km', type: 'decimal', precision: 6, scale: 2, default: 0, transformer: DecimalTransformer })
+  @ApiProperty({
+    description:
+      'Kilometres covered by the flat logistics base fare before per-km applies',
+    example: 3,
+  })
+  @Column({
+    name: 'logistics_included_km',
+    type: 'decimal',
+    precision: 6,
+    scale: 2,
+    default: 0,
+    transformer: DecimalTransformer,
+  })
   logisticsIncludedKm: number;
 
   @ApiProperty({
-    description: 'Assignment scoring weights & constants (Performance/Loyalty/Fairness composite) — admin-tunable',
+    description:
+      'Assignment scoring weights & constants (Performance/Loyalty/Fairness composite) — admin-tunable',
   })
   @Column({ name: 'assignment_scoring', type: 'jsonb', nullable: true })
   assignmentScoring: AssignmentScoringConfig | null;
@@ -278,8 +440,9 @@ export class PlatformConfig {
   vatPercent: number;
 
   @ApiProperty({
-    description: 'Percentile of vendor prices used when suggesting platform prices (0-100). ' +
-                 'P70 means the suggestion is above 70% of vendors, protecting margin.',
+    description:
+      'Percentile of vendor prices used when suggesting platform prices (0-100). ' +
+      'P70 means the suggestion is above 70% of vendors, protecting margin.',
     example: 70,
   })
   @Column({
@@ -290,14 +453,16 @@ export class PlatformConfig {
   priceSuggestionPercentile: number;
 
   @ApiProperty({
-    description: 'Stackable charges added on top of an item P70 base to form its platform price.',
+    description:
+      'Stackable charges added on top of an item P70 base to form its platform price.',
     type: 'array',
   })
   @Column({ name: 'charge_stack', type: 'jsonb', default: '[]' })
   chargeStack: ChargeStackItem[];
 
   @ApiProperty({
-    description: 'Ironing surcharge as a percentage of item price — applied only in Wash & Iron.',
+    description:
+      'Ironing surcharge as a percentage of item price — applied only in Wash & Iron.',
     example: 15,
   })
   @Column({

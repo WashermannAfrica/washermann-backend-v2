@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Param, ParseUUIDPipe, Post, Request } from '@nestjs/common';
 import { ApiOperation, ApiTags, ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import {
-  IsIn, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUUID, IsDateString, MaxLength, ValidateNested,
+  IsBoolean, IsIn, IsLatitude, IsLongitude, IsNotEmpty, IsOptional, IsString, IsUUID, IsDateString, MaxLength, ValidateIf, ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
 import { LogisticsService } from './logistics.service';
@@ -44,6 +44,38 @@ class CustomerCollectDto {
   @ApiProperty() @IsNotEmpty() @IsString() @MaxLength(1000) customerAddress: string;
   @ApiProperty() @IsLatitude() latitude: number;
   @ApiProperty() @IsLongitude() longitude: number;
+  @ApiPropertyOptional() @IsOptional() @IsDateString() scheduledPickupAt?: string;
+  @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
+class CustomerBookDto {
+  @ApiProperty({
+    enum: ['collect', 'send', 'round_trip'],
+    description:
+      "'collect' = vendor → you (bring ready clothes back); 'send' = you → vendor (drop clothes off); 'round_trip' = you → vendor now, back later",
+  })
+  @IsIn(['collect', 'send', 'round_trip'])
+  service: 'collect' | 'send' | 'round_trip';
+
+  @ApiProperty({ description: 'True when the vendor is on Washermann (use vendorId); false to type the vendor in' })
+  @IsBoolean() onPlatform: boolean;
+
+  // Platform vendor (when onPlatform)
+  @ApiPropertyOptional({ description: 'Platform vendor id — required when onPlatform is true' })
+  @ValidateIf((o) => o.onPlatform) @IsUUID() vendorId?: string;
+
+  // Off-platform vendor the customer types in (when onPlatform is false)
+  @ApiPropertyOptional() @ValidateIf((o) => !o.onPlatform) @IsNotEmpty() @IsString() @MaxLength(160) vendorName?: string;
+  @ApiPropertyOptional() @ValidateIf((o) => !o.onPlatform) @IsNotEmpty() @IsString() @MaxLength(40) vendorPhone?: string;
+  @ApiPropertyOptional() @ValidateIf((o) => !o.onPlatform) @IsNotEmpty() @IsString() @MaxLength(1000) vendorAddress?: string;
+  @ApiPropertyOptional() @ValidateIf((o) => !o.onPlatform) @IsLatitude() vendorLatitude?: number;
+  @ApiPropertyOptional() @ValidateIf((o) => !o.onPlatform) @IsLongitude() vendorLongitude?: number;
+
+  // The customer's end of the trip
+  @ApiProperty() @IsNotEmpty() @IsString() @MaxLength(1000) customerAddress: string;
+  @ApiProperty() @IsLatitude() customerLatitude: number;
+  @ApiProperty() @IsLongitude() customerLongitude: number;
+
   @ApiPropertyOptional() @IsOptional() @IsDateString() scheduledPickupAt?: string;
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(1000) note?: string;
 }
@@ -126,6 +158,44 @@ export class LogisticsController {
     return this.logisticsService.createCustomerCollect(req.user.sub, dto);
   }
 
+  @Post('customer/book')
+  @ApiOperation({
+    summary:
+      'Customer: book logistics (collect / send / round trip) to a platform vendor (by id) or an off-platform vendor (typed in)',
+  })
+  customerBook(@Body() dto: CustomerBookDto, @Request() req: Req) {
+    return this.logisticsService.createCustomerBooking(req.user.sub, {
+      service: dto.service,
+      onPlatform: dto.onPlatform,
+      vendorId: dto.vendorId,
+      vendor: dto.onPlatform
+        ? undefined
+        : {
+            name: dto.vendorName!,
+            phone: dto.vendorPhone!,
+            address: dto.vendorAddress!,
+            latitude: dto.vendorLatitude!,
+            longitude: dto.vendorLongitude!,
+          },
+      customer: {
+        address: dto.customerAddress,
+        latitude: dto.customerLatitude,
+        longitude: dto.customerLongitude,
+      },
+      scheduledPickupAt: dto.scheduledPickupAt,
+      note: dto.note,
+    });
+  }
+
+  @Post(':id/customer/ready-to-deliver')
+  @ApiOperation({
+    summary:
+      'Customer: mark your off-platform round-trip collect leg ready — spawns the return (vendor → you) delivery leg',
+  })
+  customerReady(@Param('id', ParseUUIDPipe) id: string, @Request() req: Req) {
+    return this.logisticsService.markReadyToDeliver(id, req.user.sub);
+  }
+
   // ─── Guest (account-less operator) ────────────────────────────────────────────
   // Requires a session (global JwtAuthGuard) but no role — a phone-verified guest
   // user issued a token at /guest/verify qualifies. Both endpoints are typed in.
@@ -182,6 +252,13 @@ export class LogisticsController {
   @ApiOperation({ summary: 'Admin: mark a picked-up leg delivered (settles the leg)' })
   adminDelivered(@Param('id', ParseUUIDPipe) id: string, @Request() req: Req) {
     return this.logisticsService.adminMarkDelivered(id, req.user.sub);
+  }
+
+  @Post(':id/admin/ready-to-deliver')
+  @Roles(Role.ADMIN)
+  @ApiOperation({ summary: 'Admin: mark an off-platform round-trip collect leg ready — spawns the delivery leg' })
+  adminReady(@Param('id', ParseUUIDPipe) id: string, @Request() req: Req) {
+    return this.logisticsService.markReadyToDeliver(id, req.user.sub, { asAdmin: true });
   }
 
   @Post(':id/admin/cancel')

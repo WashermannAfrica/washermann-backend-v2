@@ -58,7 +58,10 @@ export enum LedgerSource {
   /** Vendor payout debit from earnings wallet */
   VENDOR_PAYOUT        = 'vendor_payout',
 
-  /** Re-credit after a failed payout transfer (reverses VENDOR_PAYOUT) */
+  /** Rep payout debit from commission earnings wallet */
+  REP_PAYOUT           = 'rep_payout',
+
+  /** Re-credit after a failed payout transfer (reverses VENDOR_PAYOUT / REP_PAYOUT) */
   PAYOUT_REVERSAL      = 'payout_reversal',
 
   /** Manual admin credit to vendor wallet */

@@ -18,6 +18,7 @@ import { Roles } from '../../common/decorators/roles.decorator';
 import { Role } from '../../common/enums/roles.enum';
 import { PayoutStatus } from '../../common/enums/payout-status.enum';
 import { VendorsService } from '../vendors/vendors.service';
+import { RepsService } from '../reps/reps.service';
 
 @ApiTags('Payouts')
 @Controller('payouts')
@@ -25,6 +26,7 @@ export class PayoutsController {
   constructor(
     private readonly payoutsService: PayoutsService,
     private readonly vendorsService: VendorsService,
+    private readonly repsService: RepsService,
   ) {}
 
   // ─── Vendor: request payout ───────────────────────────────────────────────────
@@ -54,22 +56,53 @@ export class PayoutsController {
     return this.payoutsService.getVendorPayouts(vendor.id, page, limit);
   }
 
+  // ─── Rep: request payout ───────────────────────────────────────────────────────
+
+  @Post('rep/request')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Request a commission payout (rep)' })
+  async requestRepPayout(
+    @Body() dto: RequestPayoutDto,
+    @Request() req: { user: { sub: string } },
+  ) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.payoutsService.requestRepPayout(rep.id, dto);
+  }
+
+  // ─── Rep: own payout history ───────────────────────────────────────────────────
+
+  @Get('rep/me')
+  @Roles(Role.REP)
+  @ApiOperation({ summary: 'Get own payout history (rep)' })
+  async myRepPayouts(
+    @Request() req: { user: { sub: string } },
+    @Query('page',  new DefaultValuePipe(1),  ParseIntPipe) page: number,
+    @Query('limit', new DefaultValuePipe(20), ParseIntPipe) limit: number,
+  ) {
+    const rep = await this.repsService.findByUserId(req.user.sub);
+    return this.payoutsService.getRepPayouts(rep.id, page, limit);
+  }
+
   // ─── Admin: list all payouts ──────────────────────────────────────────────────
 
   @Get()
   @Roles(Role.ADMIN, Role.FINANCE)
   @ApiOperation({ summary: 'List all payout requests (admin/finance)' })
-  @ApiQuery({ name: 'page',     required: false, type: Number })
-  @ApiQuery({ name: 'limit',    required: false, type: Number })
-  @ApiQuery({ name: 'vendorId', required: false, type: String })
-  @ApiQuery({ name: 'status',   required: false, enum: PayoutStatus })
+  @ApiQuery({ name: 'page',            required: false, type: Number })
+  @ApiQuery({ name: 'limit',           required: false, type: Number })
+  @ApiQuery({ name: 'vendorId',        required: false, type: String })
+  @ApiQuery({ name: 'repId',           required: false, type: String })
+  @ApiQuery({ name: 'beneficiaryType', required: false, enum: ['vendor', 'rep'] })
+  @ApiQuery({ name: 'status',          required: false, enum: PayoutStatus })
   findAll(
-    @Query('page',     new DefaultValuePipe(1),  ParseIntPipe) page: number,
-    @Query('limit',    new DefaultValuePipe(20), ParseIntPipe) limit: number,
-    @Query('vendorId') vendorId?: string,
-    @Query('status')   status?: PayoutStatus,
+    @Query('page',            new DefaultValuePipe(1),  ParseIntPipe) page: number,
+    @Query('limit',           new DefaultValuePipe(20), ParseIntPipe) limit: number,
+    @Query('vendorId')        vendorId?: string,
+    @Query('repId')           repId?: string,
+    @Query('beneficiaryType') beneficiaryType?: 'vendor' | 'rep',
+    @Query('status')          status?: PayoutStatus,
   ) {
-    return this.payoutsService.findAll({ page, limit, vendorId, status });
+    return this.payoutsService.findAll({ page, limit, vendorId, repId, beneficiaryType, status });
   }
 
   // ─── Admin: approve payout ────────────────────────────────────────────────────
@@ -105,17 +138,5 @@ export class PayoutsController {
     @Request() req: { user: { sub: string } },
   ) {
     return this.payoutsService.releasePayout(id, req.user.sub, 'manual');
-  }
-
-  // ─── Admin: trigger bonus cycle manually ──────────────────────────────────────
-
-  @Post('bonus-cycle/run')
-  @Roles(Role.ADMIN)
-  @ApiOperation({
-    summary: 'Manually trigger the rep bonus cycle (admin)',
-    description: 'Calculates bonuses for all active reps based on their 30-day rating and resets cycle balances.',
-  })
-  triggerBonusCycle(@Request() req: { user: { sub: string } }) {
-    return this.payoutsService.triggerBonusCycle(req.user.sub);
   }
 }

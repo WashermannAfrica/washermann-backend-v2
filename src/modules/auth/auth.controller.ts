@@ -23,6 +23,7 @@ import { ForgotPasswordDto } from './dto/forgot-password.dto';
 import { ResetPasswordDto } from './dto/reset-password.dto';
 import { SetPasswordDto } from './dto/set-password.dto';
 import { ActivateDto } from './dto/activate.dto';
+import { ActivateWashRepDto } from './dto/activate-wash-rep.dto';
 import { VerifyOtpDto } from './dto/verify-otp.dto';
 import { ResendOtpDto } from './dto/resend-otp.dto';
 import { SetupAdminDto } from './dto/setup-admin.dto';
@@ -31,8 +32,10 @@ import { VendorSignupDto } from './dto/vendor-signup.dto';
 import { Public } from '../../common/decorators/public.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
+import { AllowWithoutOnboarding } from '../../common/decorators/allow-without-onboarding.decorator';
 
 @ApiTags('Auth')
+@AllowWithoutOnboarding() // auth (login/refresh/logout/check) must work pre-onboarding
 @Controller('auth')
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
@@ -81,6 +84,18 @@ export class AuthController {
   })
   activate(@Body() dto: ActivateDto) {
     return this.authService.activate(dto);
+  }
+
+  // ─── POST /auth/wash-rep/activate ────────────────────────────────────────────
+  @Public()
+  @Post('wash-rep/activate')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({
+    summary: 'Create an approved Wash Rep applicant’s account by setting a password',
+    description: 'Gated on the Wash Rep application being accepted. Returns user + tokens.',
+  })
+  activateWashRep(@Body() dto: ActivateWashRepDto) {
+    return this.authService.activateWashRep(dto);
   }
 
   // ─── POST /auth/set-password ─────────────────────────────────────────────────

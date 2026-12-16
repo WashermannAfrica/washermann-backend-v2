@@ -18,6 +18,7 @@ import {
 import { memoryStorage } from 'multer';
 import { UploadService } from './upload.service';
 import { Roles } from '../../common/decorators/roles.decorator';
+import { AllowWithoutOnboarding } from '../../common/decorators/allow-without-onboarding.decorator';
 import { Role } from '../../common/enums/roles.enum';
 import { VendorsService } from '../vendors/vendors.service';
 import { RepsService } from '../reps/reps.service';
@@ -39,6 +40,7 @@ class UploadDocumentDto {
 const multerMemory = { storage: memoryStorage() };
 
 @ApiTags('Upload')
+@AllowWithoutOnboarding() // avatar / NIN-image uploads happen during onboarding
 @Controller('upload')
 export class UploadController {
   constructor(
@@ -70,6 +72,30 @@ export class UploadController {
     @Request() req: { user: { sub: string } },
   ) {
     return this.uploadService.uploadUserAvatar(req.user.sub, file);
+  }
+
+  // ─── Wash Rep: NIN slip/card image ───────────────────────────────────────────
+  @Post('wash-rep-id')
+  @UseInterceptors(FileInterceptor('file', multerMemory))
+  @ApiOperation({
+    summary: 'Upload Wash Rep NIN slip/card image (authenticated)',
+    description: 'Accepts JPEG, PNG, or WebP. Returns the stored image URL.',
+  })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary', description: 'Image file (jpg/png/webp)' },
+      },
+      required: ['file'],
+    },
+  })
+  uploadWashRepId(
+    @UploadedFile() file: Express.Multer.File,
+    @Request() req: { user: { sub: string } },
+  ) {
+    return this.uploadService.uploadWashRepId(req.user.sub, file);
   }
 
   // ─── Blog: cover + inline editor images ──────────────────────────────────────

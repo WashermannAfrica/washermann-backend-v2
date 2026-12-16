@@ -2,22 +2,34 @@ import { Column, Entity, JoinColumn, ManyToOne } from 'typeorm';
 import { ApiProperty } from '@nestjs/swagger';
 import { BaseEntity } from './base.entity';
 import { Vendor } from './vendor.entity';
+import { Rep } from './rep.entity';
 import { PayoutStatus } from '../../common/enums/payout-status.enum';
 import { BigIntTransformer, DecimalTransformer } from '../../common/transformers/column.transformers';
 
+export type PayoutBeneficiaryType = 'vendor' | 'rep';
+
 /**
- * Vendor payout request.
+ * Payout request for a vendor OR a wash rep.
  *
- * Flow: pending → processing → completed | failed
+ * Flow: pending → processing → completed | failed (with hold/release in between).
  *
- * Naira amount is calculated at request time using the payout rate.
- * The payout rate is snapshotted so future rate changes don't affect pending requests.
+ * Exactly one of `vendorId` / `repId` is set, selected by `beneficiaryType`.
+ * Naira amount is calculated at request time using the payout rate, which is
+ * snapshotted so future rate changes don't affect pending requests.
  */
 @Entity('payout_requests')
 export class PayoutRequest extends BaseEntity {
-  @ApiProperty()
-  @Column({ name: 'vendor_id', type: 'uuid' })
-  vendorId: string;
+  @ApiProperty({ enum: ['vendor', 'rep'], description: 'Who is being paid' })
+  @Column({ name: 'beneficiary_type', type: 'varchar', length: 10, default: 'vendor' })
+  beneficiaryType: PayoutBeneficiaryType;
+
+  @ApiProperty({ nullable: true, description: 'Set when beneficiaryType = vendor' })
+  @Column({ name: 'vendor_id', type: 'uuid', nullable: true })
+  vendorId: string | null;
+
+  @ApiProperty({ nullable: true, description: 'Set when beneficiaryType = rep' })
+  @Column({ name: 'rep_id', type: 'uuid', nullable: true })
+  repId: string | null;
 
   @ApiProperty({ description: 'WashPoints amount to payout' })
   @Column({
@@ -119,5 +131,9 @@ export class PayoutRequest extends BaseEntity {
   // ─── Relations ───────────────────────────────────────────────────────────────
   @ManyToOne(() => Vendor, { eager: false })
   @JoinColumn({ name: 'vendor_id' })
-  vendor: Vendor;
+  vendor: Vendor | null;
+
+  @ManyToOne(() => Rep, { eager: false })
+  @JoinColumn({ name: 'rep_id' })
+  rep: Rep | null;
 }

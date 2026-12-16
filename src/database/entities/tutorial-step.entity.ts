@@ -23,4 +23,8 @@ export class TutorialStep extends BaseEntity {
   @ApiProperty()
   @Column({ type: 'boolean', default: true })
   active: boolean;
+
+  @ApiProperty({ enum: ['sales_rep', 'wash_rep'], default: 'sales_rep' })
+  @Column({ type: 'varchar', length: 16, default: 'sales_rep' })
+  audience: string;
 }
