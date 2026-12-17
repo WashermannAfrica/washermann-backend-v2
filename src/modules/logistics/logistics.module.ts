@@ -4,6 +4,7 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
 import { Order } from '../../database/entities/order.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
+import { User } from '../../database/entities/user.entity';
 import { LogisticsController } from './logistics.controller';
 import { LogisticsService } from './logistics.service';
 import { LogisticsGateway } from './logistics.gateway';
@@ -18,7 +19,7 @@ import { WalletsModule } from '../wallets/wallets.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Order, Vendor]),
+    TypeOrmModule.forFeature([Order, Vendor, User]),
     JwtModule.registerAsync({
       imports: [ConfigModule],
       inject: [ConfigService],

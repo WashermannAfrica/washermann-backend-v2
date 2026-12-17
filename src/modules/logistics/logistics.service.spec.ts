@@ -20,6 +20,7 @@ describe('LogisticsService — customer bookings', () => {
 
   let orderRepo: { findOne: jest.Mock; update: jest.Mock };
   let vendorRepo: { findOne: jest.Mock };
+  let userRepo: { findOne: jest.Mock };
   let ordersService: { findOne: jest.Mock };
 
   const customer = { address: '12 Customer St, Lagos', latitude: 6.5, longitude: 3.4 };
@@ -35,6 +36,11 @@ describe('LogisticsService — customer bookings', () => {
     created = [];
     orderRepo = { findOne: jest.fn().mockResolvedValue(null), update: jest.fn() };
     vendorRepo = { findOne: jest.fn() };
+    userRepo = {
+      findOne: jest
+        .fn()
+        .mockResolvedValue({ id: 'guest-1', fullName: 'Tunde Ogun', phone: '+2348090000000' }),
+    };
     ordersService = { findOne: jest.fn() };
 
     const manager = {
@@ -68,6 +74,7 @@ describe('LogisticsService — customer bookings', () => {
     service = new LogisticsService(
       orderRepo as any,
       vendorRepo as any,
+      userRepo as any,
       transportService as any,
       platformConfigService as any,
       pricingService as any,
@@ -162,6 +169,47 @@ describe('LogisticsService — customer bookings', () => {
       expect(leg.vendorId).toBe('vendor-1');
       expect(leg.pickupLatitude).toBe(6.7); // the vendor shop
       expect(leg.logisticsCounterparty).toBeNull();
+    });
+  });
+
+  describe('createGuestLeg — operator shop counterparty', () => {
+    const guestInput = {
+      shopAddress: '21 Operator Ave, Lagos',
+      shopLatitude: 6.61,
+      shopLongitude: 3.51,
+      recipient: {
+        name: 'Monza',
+        phone: '+2348033865835',
+        address: '30 Festac Access Rd, Lagos',
+        latitude: 6.47,
+        longitude: 3.29,
+      },
+    };
+
+    it('persists the guest operator’s name and phone as the shop counterparty', async () => {
+      await service.createGuestLeg('guest-1', { flow: 'logistics_delivery', ...guestInput });
+
+      expect(userRepo.findOne).toHaveBeenCalledWith({ where: { id: 'guest-1' } });
+      const leg = created[0];
+      expect(leg.requesterType).toBe('guest');
+      expect(leg.vendorId).toBeNull();
+      expect(leg.logisticsCounterparty).toEqual({
+        name: 'Tunde Ogun',
+        phone: '+2348090000000',
+        address: guestInput.shopAddress,
+        latitude: guestInput.shopLatitude,
+        longitude: guestInput.shopLongitude,
+      });
+    });
+
+    it('falls back to "Operator shop" when the guest has no real name', async () => {
+      userRepo.findOne.mockResolvedValue({ id: 'guest-2', fullName: 'Guest', phone: '+2348091111111' });
+
+      await service.createGuestLeg('guest-2', { flow: 'logistics_collect', ...guestInput });
+
+      const leg = created[0];
+      expect(leg.logisticsCounterparty.name).toBe('Operator shop');
+      expect(leg.logisticsCounterparty.phone).toBe('+2348091111111');
     });
   });
 
