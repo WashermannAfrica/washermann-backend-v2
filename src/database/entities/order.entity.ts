@@ -48,9 +48,11 @@ export interface LogisticsRecipient {
 }
 
 /**
- * An off-platform vendor shop on a customer-initiated logistics leg: the vendor
- * the customer is collecting from or sending to is not on Washermann, so there is
- * no Vendor record. The rep and ops console use these details to reach the shop.
+ * The shop on a logistics leg that has no platform Vendor record. Two cases use it:
+ * an off-platform vendor a customer is collecting from or sending to (customer-initiated),
+ * and a guest/account-less operator's own shop (guest-initiated) — captured from the
+ * guest's verified name and phone. The rep and ops console use these details to reach
+ * the shop instead of a nameless pin.
  */
 export interface LogisticsCounterparty {
   name: string;

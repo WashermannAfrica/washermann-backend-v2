@@ -68,14 +68,29 @@ export class ReceiptsService {
 
   // ─── Public API ────────────────────────────────────────────────────────────────
 
-  /** Generate (or regenerate) and store all four receipt images for a completed order. */
-  async generateForOrder(orderId: string): Promise<OrderReceipt[]> {
+  /**
+   * Generate (or regenerate) and store receipt images for an order.
+   *
+   * By default every party's receipt for the flow is produced (used at
+   * completion, when payout figures are final). Pass `only` to limit it, e.g.
+   * `['customer']` at payment time: the customer receipt is a payment receipt
+   * and is valid the moment payment is confirmed, whereas the vendor/rep/
+   * platform receipts are settlement artefacts that are only meaningful once
+   * the order completes.
+   */
+  async generateForOrder(
+    orderId: string,
+    only?: ReceiptParty[],
+  ): Promise<OrderReceipt[]> {
     const order = await this.orderRepo.findOne({ where: { id: orderId } });
     if (!order) throw new NotFoundException('Order not found');
 
     const models = await this.buildModels(order);
     const out: OrderReceipt[] = [];
-    for (const party of this.partiesForOrder(order)) {
+    const parties = only
+      ? this.partiesForOrder(order).filter((p) => only.includes(p))
+      : this.partiesForOrder(order);
+    for (const party of parties) {
       const model = models[party];
       if (!model) continue;
       const html = renderReceiptHtml(
@@ -103,10 +118,13 @@ export class ReceiptsService {
     return out;
   }
 
-  /** Fire-and-forget wrapper for the completion hook — never throws. */
-  async generateForOrderSafe(orderId: string): Promise<void> {
+  /** Fire-and-forget wrapper for the payment/completion hooks — never throws. */
+  async generateForOrderSafe(
+    orderId: string,
+    only?: ReceiptParty[],
+  ): Promise<void> {
     try {
-      await this.generateForOrder(orderId);
+      await this.generateForOrder(orderId, only);
     } catch (err) {
       this.logger.error(
         `Receipt generation failed for order ${orderId}: ${(err as Error).message}`,
@@ -122,11 +140,35 @@ export class ReceiptsService {
     if (allowed.length === 0)
       throw new ForbiddenException('You cannot view receipts for this order');
 
-    const rows = await this.receiptRepo.find({ where: { orderId } });
-    const byParty = new Map(rows.map((r) => [r.party, r]));
+    let byParty = new Map(
+      (await this.receiptRepo.find({ where: { orderId } })).map((r) => [
+        r.party,
+        r,
+      ]),
+    );
+
+    // Self-heal on first view: orders that were paid before payment-time
+    // generation existed (or whose render failed) have no customer receipt yet.
+    // The customer receipt is a payment receipt, valid from PAID onward, so
+    // produce it on demand rather than making already-active orders wait for
+    // completion. Awaited so it is ready on this first open; idempotent (upsert
+    // by order + party) and never throws.
+    const paid =
+      order.status !== OrderStatus.PENDING_PAYMENT &&
+      order.status !== OrderStatus.CANCELLED;
+    if (paid && allowed.includes('customer') && !byParty.has('customer')) {
+      await this.generateForOrderSafe(orderId, ['customer']);
+      byParty = new Map(
+        (await this.receiptRepo.find({ where: { orderId } })).map((r) => [
+          r.party,
+          r,
+        ]),
+      );
+    }
+
     return {
       orderRef: order.reference,
-      generated: rows.length > 0,
+      generated: byParty.size > 0,
       receipts: allowed.map((party) => ({
         party,
         url: byParty.get(party)?.url ?? null,
