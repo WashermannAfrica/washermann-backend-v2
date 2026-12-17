@@ -17,6 +17,10 @@ import { VaultStatus } from '../../database/entities/vault.entity';
 const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const PENDING_ORDER_STATUSES = ['paid', 'broadcasting_rep', 'rep_assigned', 'broadcasting_vendor', 'vendor_assigned', 'scheduled'];
 const DONE_ORDER_STATUSES = ['delivered', 'completed', 'cancelled'];
+// Revenue counts money actually collected: an order contributes only once it has been
+// paid (i.e. left pending_payment) and was not cancelled (a cancelled leg is either never
+// paid or refunded, so it is never revenue).
+const NON_REVENUE_ORDER_STATUSES = ['pending_payment', 'cancelled'];
 
 @Injectable()
 export class AdminService {
@@ -38,7 +42,8 @@ export class AdminService {
    * the recent-activities feed.
    *
    * Metric definitions (⚠ confirm with product):
-   *  - revenueNaira: GMV — SUM(naira_equivalent_snapshot) across all orders.
+   *  - revenueNaira: money collected — SUM(naira_equivalent_snapshot) across orders
+   *    that have been paid and not cancelled (excludes pending_payment and cancelled).
    *  - contractWorkers: number of Reps (field contractors).
    *  - disputes: 0 for now — there is no disputes entity yet.
    *  - overdueOrders: past delivery_deadline and not delivered/completed/cancelled.
@@ -59,6 +64,7 @@ export class AdminService {
     const rev = await this.orderRepo
       .createQueryBuilder('o')
       .select('COALESCE(SUM(o.naira_equivalent_snapshot), 0)', 'total')
+      .where('o.status NOT IN (:...excluded)', { excluded: NON_REVENUE_ORDER_STATUSES })
       .getRawOne<{ total: string }>();
     const revenueNaira = Number(rev?.total ?? 0);
 
