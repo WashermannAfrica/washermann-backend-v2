@@ -140,11 +140,35 @@ export class ReceiptsService {
     if (allowed.length === 0)
       throw new ForbiddenException('You cannot view receipts for this order');
 
-    const rows = await this.receiptRepo.find({ where: { orderId } });
-    const byParty = new Map(rows.map((r) => [r.party, r]));
+    let byParty = new Map(
+      (await this.receiptRepo.find({ where: { orderId } })).map((r) => [
+        r.party,
+        r,
+      ]),
+    );
+
+    // Self-heal on first view: orders that were paid before payment-time
+    // generation existed (or whose render failed) have no customer receipt yet.
+    // The customer receipt is a payment receipt, valid from PAID onward, so
+    // produce it on demand rather than making already-active orders wait for
+    // completion. Awaited so it is ready on this first open; idempotent (upsert
+    // by order + party) and never throws.
+    const paid =
+      order.status !== OrderStatus.PENDING_PAYMENT &&
+      order.status !== OrderStatus.CANCELLED;
+    if (paid && allowed.includes('customer') && !byParty.has('customer')) {
+      await this.generateForOrderSafe(orderId, ['customer']);
+      byParty = new Map(
+        (await this.receiptRepo.find({ where: { orderId } })).map((r) => [
+          r.party,
+          r,
+        ]),
+      );
+    }
+
     return {
       orderRef: order.reference,
-      generated: rows.length > 0,
+      generated: byParty.size > 0,
       receipts: allowed.map((party) => ({
         party,
         url: byParty.get(party)?.url ?? null,
