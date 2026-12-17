@@ -276,4 +276,13 @@ export class LogisticsController {
   track(@Param('token') token: string) {
     return this.logisticsService.trackByToken(token);
   }
+
+  @Get('track/:token/details')
+  @ApiOperation({
+    summary:
+      'Owner: full tracking (status, timeline history, assigned rider, scheduled pickup) for your own logistics leg',
+  })
+  trackDetails(@Param('token') token: string, @Request() req: Req) {
+    return this.logisticsService.trackDetails(token, req.user.sub);
+  }
 }

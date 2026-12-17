@@ -11,6 +11,7 @@ import { makeTrackingCode, isTrackingCodeShaped } from './tracking-code.util';
 import { Order, OrderFlow, OrderPaymentTiming, LogisticsRecipient, LogisticsCounterparty, isLogisticsFlow } from '../../database/entities/order.entity';
 import { OrderStatusHistory } from '../../database/entities/order-status-history.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
+import { User } from '../../database/entities/user.entity';
 import { OrderStatus } from '../../common/enums/order-status.enum';
 import { VendorVerificationStatus } from '../../common/enums/vendor-verification-status.enum';
 import { TransportService } from '../transport/transport.service';
@@ -39,6 +40,7 @@ export class LogisticsService {
   constructor(
     @InjectRepository(Order) private orderRepo: Repository<Order>,
     @InjectRepository(Vendor) private vendorRepo: Repository<Vendor>,
+    @InjectRepository(User) private userRepo: Repository<User>,
     private transportService: TransportService,
     private platformConfigService: PlatformConfigService,
     private pricingService: PricingService,
@@ -226,6 +228,21 @@ export class LogisticsService {
     const shop: Coord = { latitude: input.shopLatitude, longitude: input.shopLongitude };
     const customer: Coord = { latitude: recipient.latitude, longitude: recipient.longitude };
     const isDelivery = input.flow === 'logistics_delivery';
+
+    // The guest operator IS the shop. Their name and phone are captured at /guest/verify
+    // and live on the owner user; persist them (with the typed shop address/coords) as the
+    // leg's counterparty so the ops console and the rider brief can reach the shop, instead
+    // of falling back to a nameless "Operator shop" with no phone.
+    const owner = await this.userRepo.findOne({ where: { id: ownerUserId } });
+    const ownerName = owner?.fullName?.trim();
+    const counterparty: LogisticsCounterparty = {
+      name: ownerName && ownerName.toLowerCase() !== 'guest' ? ownerName : 'Operator shop',
+      phone: owner?.phone ?? '',
+      address: input.shopAddress,
+      latitude: input.shopLatitude,
+      longitude: input.shopLongitude,
+    };
+
     return this.createLeg({
       flow: input.flow,
       requesterType: 'guest',
@@ -235,6 +252,7 @@ export class LogisticsService {
       fromAddress: isDelivery ? input.shopAddress : recipient.address,
       to: isDelivery ? customer : shop,
       recipient,
+      counterparty,
       scheduledPickupAt: input.scheduledPickupAt,
       note: input.note,
       paymentTiming: 'on_creation',
@@ -393,6 +411,55 @@ export class LogisticsService {
       // so the payload stays low-sensitivity (no full name, phone or address).
       recipientFirstName: order.recipient?.name?.trim().split(/\s+/)[0] ?? null,
       scheduledPickupAt: order.scheduledPickupAt,
+    };
+  }
+
+  /**
+   * Rich tracking for the leg's owner (the customer who booked it): the live
+   * status, the full status-change history with timestamps, the assigned rider's
+   * name once there is one, the flow, and the scheduled pickup time. Unlike the
+   * public token endpoint this requires auth and verifies ownership, so it can
+   * safely return the rider and the timeline. Admins use the admin views.
+   */
+  async trackDetails(token: string, userId: string) {
+    const raw = (token ?? '').trim();
+    const relations = ['rep', 'rep.user'];
+    let order = await this.orderRepo.findOne({
+      where: { trackingToken: raw },
+      relations,
+    });
+    if (!order && isTrackingCodeShaped(raw) && raw !== raw.toUpperCase()) {
+      order = await this.orderRepo.findOne({
+        where: { trackingToken: raw.toUpperCase() },
+        relations,
+      });
+    }
+    if (!order || !isLogisticsFlow(order.flow)) {
+      throw new NotFoundException('Tracking link not found');
+    }
+    if (order.customerId !== userId) {
+      throw new ForbiddenException('You can only track your own orders');
+    }
+
+    const history = await this.orderRepo.manager.find(OrderStatusHistory, {
+      where: { orderId: order.id },
+      order: { createdAt: 'ASC' },
+    });
+    // One entry per status (the first time it was entered), in chronological order.
+    const seen = new Set<string>();
+    const stages = history
+      .filter((h) => !seen.has(h.toStatus) && !!seen.add(h.toStatus))
+      .map((h) => ({ status: h.toStatus, at: h.createdAt }));
+
+    const repName = order.rep?.user?.fullName?.trim() || null;
+
+    return {
+      reference: order.reference,
+      flow: order.flow,
+      status: order.status,
+      scheduledPickupAt: order.scheduledPickupAt,
+      rep: repName ? { fullName: repName } : null,
+      stages,
     };
   }
 

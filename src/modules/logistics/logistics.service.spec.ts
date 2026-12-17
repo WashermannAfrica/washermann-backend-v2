@@ -20,6 +20,7 @@ describe('LogisticsService — customer bookings', () => {
 
   let orderRepo: { findOne: jest.Mock; update: jest.Mock };
   let vendorRepo: { findOne: jest.Mock };
+  let userRepo: { findOne: jest.Mock };
   let ordersService: { findOne: jest.Mock };
 
   const customer = { address: '12 Customer St, Lagos', latitude: 6.5, longitude: 3.4 };
@@ -35,6 +36,11 @@ describe('LogisticsService — customer bookings', () => {
     created = [];
     orderRepo = { findOne: jest.fn().mockResolvedValue(null), update: jest.fn() };
     vendorRepo = { findOne: jest.fn() };
+    userRepo = {
+      findOne: jest
+        .fn()
+        .mockResolvedValue({ id: 'guest-1', fullName: 'Tunde Ogun', phone: '+2348090000000' }),
+    };
     ordersService = { findOne: jest.fn() };
 
     const manager = {
@@ -68,6 +74,7 @@ describe('LogisticsService — customer bookings', () => {
     service = new LogisticsService(
       orderRepo as any,
       vendorRepo as any,
+      userRepo as any,
       transportService as any,
       platformConfigService as any,
       pricingService as any,
@@ -165,6 +172,47 @@ describe('LogisticsService — customer bookings', () => {
     });
   });
 
+  describe('createGuestLeg — operator shop counterparty', () => {
+    const guestInput = {
+      shopAddress: '21 Operator Ave, Lagos',
+      shopLatitude: 6.61,
+      shopLongitude: 3.51,
+      recipient: {
+        name: 'Monza',
+        phone: '+2348033865835',
+        address: '30 Festac Access Rd, Lagos',
+        latitude: 6.47,
+        longitude: 3.29,
+      },
+    };
+
+    it('persists the guest operator’s name and phone as the shop counterparty', async () => {
+      await service.createGuestLeg('guest-1', { flow: 'logistics_delivery', ...guestInput });
+
+      expect(userRepo.findOne).toHaveBeenCalledWith({ where: { id: 'guest-1' } });
+      const leg = created[0];
+      expect(leg.requesterType).toBe('guest');
+      expect(leg.vendorId).toBeNull();
+      expect(leg.logisticsCounterparty).toEqual({
+        name: 'Tunde Ogun',
+        phone: '+2348090000000',
+        address: guestInput.shopAddress,
+        latitude: guestInput.shopLatitude,
+        longitude: guestInput.shopLongitude,
+      });
+    });
+
+    it('falls back to "Operator shop" when the guest has no real name', async () => {
+      userRepo.findOne.mockResolvedValue({ id: 'guest-2', fullName: 'Guest', phone: '+2348091111111' });
+
+      await service.createGuestLeg('guest-2', { flow: 'logistics_collect', ...guestInput });
+
+      const leg = created[0];
+      expect(leg.logisticsCounterparty.name).toBe('Operator shop');
+      expect(leg.logisticsCounterparty.phone).toBe('+2348091111111');
+    });
+  });
+
   describe('markReadyToDeliver — authorization + off-platform return leg', () => {
     const collectLeg = {
       id: 'collect-1',
@@ -211,6 +259,76 @@ describe('LogisticsService — customer bookings', () => {
       ).resolves.toBeDefined();
       // The return leg stays owned by the original customer, not the admin.
       expect(created[0].customerId).toBe('cust-1');
+    });
+  });
+
+  describe('trackDetails — owner tracking payload', () => {
+    beforeEach(() => {
+      (orderRepo as any).manager = { find: jest.fn().mockResolvedValue([]) };
+    });
+
+    it('returns status, flow, schedule, rider and a de-duped chronological timeline', async () => {
+      const scheduled = new Date('2026-12-18T09:00:00Z');
+      orderRepo.findOne.mockResolvedValue({
+        id: 'o1',
+        reference: 'WM-LOG-1',
+        flow: 'logistics_delivery',
+        status: 'rep_en_route_pickup',
+        customerId: 'cust-1',
+        scheduledPickupAt: scheduled,
+        rep: { user: { fullName: 'Rider Joe' } },
+      });
+      (orderRepo as any).manager.find.mockResolvedValue([
+        { toStatus: 'pending_payment', createdAt: new Date('2026-12-17T10:00:00Z') },
+        { toStatus: 'paid', createdAt: new Date('2026-12-17T10:01:00Z') },
+        { toStatus: 'paid', createdAt: new Date('2026-12-17T10:02:00Z') }, // duplicate dropped
+        { toStatus: 'rep_assigned', createdAt: new Date('2026-12-17T10:05:00Z') },
+      ]);
+
+      const res = await service.trackDetails('WM-LOG-1', 'cust-1');
+
+      expect(res.status).toBe('rep_en_route_pickup');
+      expect(res.flow).toBe('logistics_delivery');
+      expect(res.scheduledPickupAt).toBe(scheduled);
+      expect(res.rep).toEqual({ fullName: 'Rider Joe' });
+      expect(res.stages.map((s) => s.status)).toEqual([
+        'pending_payment',
+        'paid',
+        'rep_assigned',
+      ]);
+    });
+
+    it('returns a null rider when none is assigned yet', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        id: 'o1',
+        reference: 'WM-LOG-1',
+        flow: 'logistics_collect',
+        status: 'paid',
+        customerId: 'cust-1',
+        scheduledPickupAt: null,
+        rep: null,
+      });
+      const res = await service.trackDetails('WM-LOG-1', 'cust-1');
+      expect(res.rep).toBeNull();
+    });
+
+    it('rejects a caller who does not own the leg', async () => {
+      orderRepo.findOne.mockResolvedValue({
+        id: 'o1',
+        reference: 'WM-LOG-1',
+        flow: 'logistics_delivery',
+        status: 'paid',
+        customerId: 'someone-else',
+        rep: null,
+      });
+      await expect(service.trackDetails('WM-LOG-1', 'cust-1')).rejects.toBeInstanceOf(
+        ForbiddenException,
+      );
+    });
+
+    it('404s an unknown token', async () => {
+      orderRepo.findOne.mockResolvedValue(null);
+      await expect(service.trackDetails('NOPE', 'cust-1')).rejects.toThrow();
     });
   });
 });

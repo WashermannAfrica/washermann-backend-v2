@@ -197,6 +197,16 @@ export class AreasService {
     }
   }
 
+  /**
+   * Fetch many areas by id in one query (deduped). Used to label a batch of
+   * records (e.g. the areas a set of vendors serve) without an N+1.
+   */
+  async findManyByIds(ids: string[]): Promise<Area[]> {
+    const unique = [...new Set((ids ?? []).filter(Boolean))];
+    if (unique.length === 0) return [];
+    return this.areaRepository.find({ where: { id: In(unique) } });
+  }
+
   /** Detailed area view for the admin detail page (locations + KPIs + recent orders). */
   async findOneDetailed(id: string) {
     const area = await this.areaRepository.findOne({ where: { id }, relations: ['locations'] });

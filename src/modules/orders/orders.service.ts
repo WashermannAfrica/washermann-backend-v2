@@ -527,6 +527,11 @@ export class OrdersService {
         : '',
     });
 
+    // Produce the customer's payment receipt the moment payment is confirmed.
+    // Fire-and-forget: rendering must never block or fail the payment. The
+    // payout receipts (vendor/rep/platform) remain a completion-time concern.
+    this.receiptsService.generateForOrderSafe(order.id, ['customer']);
+
     // A pay-on-arrival logistics leg already has its rep (pre-assigned by admin
     // before payment). Paying now funds escrow, so skip the broadcast and advance
     // it straight to SCHEDULED (the logistics branch of startVendorAssignment).
