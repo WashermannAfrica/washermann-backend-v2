@@ -82,6 +82,7 @@ describe('LogisticsService — customer bookings', () => {
       ordersService as any,
       {} as any, // orderFundingService
       walletsService as any,
+      { notifyAdminsNewOrder: jest.fn().mockResolvedValue({ notified: 0 }) } as any, // notificationsService
       dataSource as any,
     );
   });

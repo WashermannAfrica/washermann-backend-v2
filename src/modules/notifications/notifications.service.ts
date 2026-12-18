@@ -157,6 +157,94 @@ export class NotificationsService {
     return { notified: admins.length };
   }
 
+  /** Platform admins (exact `admin` role — not `company_admin`). */
+  private async getAdminUsers() {
+    // Narrow with a cheap LIKE, then match the role exactly so `company_admin`
+    // (which also contains "admin") never slips through.
+    const candidates = await this.userRepo
+      .createQueryBuilder('u')
+      .where('u.roles LIKE :needle', { needle: '%admin%' })
+      .getMany();
+    return candidates.filter(
+      (u) => Array.isArray(u.roles) && u.roles.includes(Role.ADMIN),
+    );
+  }
+
+  /**
+   * Notify platform admins that a new order was created — in-app (dashboard bell)
+   * + email. Fired at creation, so the order may still be awaiting payment; the
+   * copy says so. Covers both wash orders and logistics legs. Call fire-and-forget
+   * at the site; this never throws (per-admin failures are logged and swallowed).
+   */
+  async notifyAdminsNewOrder(params: {
+    orderId: string;
+    orderRef: string;
+    customerId: string;
+    serviceLabel: string;
+    amountNaira: number;
+    pickupAddress: string;
+    awaitingPayment: boolean;
+  }) {
+    const [customer, admins] = await Promise.all([
+      this.getUser(params.customerId),
+      this.getAdminUsers(),
+    ]);
+    const customerName = customer?.fullName?.trim() || 'A customer';
+    const amount = `₦${Math.round(params.amountNaira).toLocaleString('en-NG')}`;
+    const statusNote = params.awaitingPayment ? ' (awaiting payment)' : '';
+    const title = `New order ${params.orderRef}`;
+    const body =
+      `${params.serviceLabel} from ${customerName}, ${amount}${statusNote}. ` +
+      `Pickup: ${params.pickupAddress}`;
+
+    for (const a of admins) {
+      try {
+        await this.inAppService.create({
+          userId: a.id,
+          title,
+          body,
+          type: 'order',
+          metadata: {
+            kind: 'new_order',
+            orderId: params.orderId,
+            orderRef: params.orderRef,
+          },
+        });
+      } catch (err) {
+        this.logger.warn(
+          `In-app new-order notice failed for ${a.id}: ${(err as Error).message}`,
+        );
+      }
+      if (a.email) {
+        try {
+          await this.emailService.send({
+            to: a.email,
+            subject: `New order: ${params.orderRef}`,
+            html:
+              `<p>Hi ${a.fullName ?? 'Admin'},</p>` +
+              `<p>A new order has just been created on Washermann.</p>` +
+              `<ul>` +
+              `<li><strong>Reference:</strong> ${params.orderRef}</li>` +
+              `<li><strong>Service:</strong> ${params.serviceLabel}</li>` +
+              `<li><strong>Customer:</strong> ${customerName}</li>` +
+              `<li><strong>Amount:</strong> ${amount}${statusNote}</li>` +
+              `<li><strong>Pickup:</strong> ${params.pickupAddress}</li>` +
+              `</ul>` +
+              `<p>Open the admin dashboard to review it.</p>`,
+          });
+        } catch (err) {
+          this.logger.warn(
+            `Email new-order notice failed for ${a.email}: ${(err as Error).message}`,
+          );
+        }
+      }
+    }
+    this.logger.log(
+      `New-order notice (${params.orderRef}) sent to ${admins.length} admin(s)`,
+    );
+    return { notified: admins.length };
+  }
+
   private async sendSms(
     key: string,
     to: string,
