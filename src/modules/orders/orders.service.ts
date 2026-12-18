@@ -410,6 +410,25 @@ export class OrdersService {
       return { order, pricing };
     });
 
+    const WASH_SERVICE_LABEL: Record<string, string> = {
+      wash_fold: 'Wash & Fold',
+      wash_iron: 'Wash & Iron',
+      bundle: 'Bundle',
+    };
+    void this.notificationsService
+      .notifyAdminsNewOrder({
+        orderId: result.order.id,
+        orderRef: result.order.reference,
+        customerId,
+        serviceLabel: WASH_SERVICE_LABEL[dto.flow] ?? 'Laundry',
+        amountNaira: result.pricing.nairaEquivalent ?? 0,
+        pickupAddress: result.order.pickupAddress,
+        awaitingPayment: true,
+      })
+      .catch((e) =>
+        this.logger.warn(`Admin new-order notice failed: ${e?.message ?? e}`),
+      );
+
     return result;
   }
 

@@ -16,6 +16,7 @@ import { AreasModule } from '../areas/areas.module';
 import { OrdersModule } from '../orders/orders.module';
 import { RepsModule } from '../reps/reps.module';
 import { WalletsModule } from '../wallets/wallets.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 
 @Module({
   imports: [
@@ -34,6 +35,7 @@ import { WalletsModule } from '../wallets/wallets.module';
     OrdersModule,
     RepsModule,
     WalletsModule,
+    NotificationsModule,
   ],
   controllers: [LogisticsController],
   providers: [LogisticsService, LogisticsGateway, LogisticsStatusSubscriber],

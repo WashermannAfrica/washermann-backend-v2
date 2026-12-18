@@ -21,6 +21,7 @@ import { AreasService } from '../areas/areas.service';
 import { OrdersService } from '../orders/orders.service';
 import { OrderFundingService } from '../orders/order-funding.service';
 import { WalletsService } from '../wallets/wallets.service';
+import { NotificationsService } from '../notifications/notifications.service';
 
 interface Coord { latitude: number; longitude: number }
 
@@ -48,6 +49,7 @@ export class LogisticsService {
     private ordersService: OrdersService,
     private orderFundingService: OrderFundingService,
     private walletsService: WalletsService,
+    private notificationsService: NotificationsService,
     private dataSource: DataSource,
   ) {}
 
@@ -590,6 +592,22 @@ export class LogisticsService {
     });
 
     this.logger.log(`Logistics leg created: ${ref} (${p.flow}) ₦${nairaEquivalent} / ${totalWP} WP`);
+
+    void this.notificationsService
+      .notifyAdminsNewOrder({
+        orderId: order.id,
+        orderRef: order.reference,
+        customerId: p.ownerUserId,
+        serviceLabel:
+          p.flow === 'logistics_delivery' ? 'Laundry delivery' : 'Laundry pickup',
+        amountNaira: nairaEquivalent,
+        pickupAddress: p.fromAddress,
+        awaitingPayment: true,
+      })
+      .catch((e) =>
+        this.logger.warn(`Admin new-order notice failed: ${e?.message ?? e}`),
+      );
+
     return this.present(order);
   }
 
