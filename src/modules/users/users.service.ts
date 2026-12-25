@@ -30,6 +30,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { UpdateUserDto } from './dto/update-user.dto';
 import { CreateAddressDto } from './dto/create-address.dto';
 import { UpdateAddressDto } from './dto/update-address.dto';
+import { AreasService } from '../areas/areas.service';
 
 const DONE_ORDER_STATUSES = ['delivered', 'completed'];
 const TERMINAL_ORDER_STATUSES = ['completed', 'cancelled'];
@@ -70,6 +71,7 @@ export class UsersService {
     private readonly redisService: RedisService,
     private readonly audit: AuditService,
     private readonly notifications: NotificationsService,
+    private readonly areasService: AreasService,
   ) {}
 
   // ─── Profile ─────────────────────────────────────────────────────────────────
@@ -279,13 +281,28 @@ export class UsersService {
 
   // ─── Addresses ───────────────────────────────────────────────────────────────
 
+  /**
+   * Attach the effective serving area to an address (manual override by id, or
+   * resolved from its coordinates). Lets the client show and use one area per
+   * address without a second round-trip.
+   */
+  private async withArea(address: Address) {
+    const area = await this.areasService.resolveEffectiveArea(
+      address.areaId,
+      address.latitude,
+      address.longitude,
+    );
+    return { ...address, area };
+  }
+
   async getAddresses(userId: string) {
     const addresses = await this.addressRepository.find({
       where: { userId },
       order: { isDefault: 'DESC', createdAt: 'DESC' },
     });
 
-    return { data: addresses };
+    const data = await Promise.all(addresses.map((a) => this.withArea(a)));
+    return { data };
   }
 
   async addAddress(userId: string, dto: CreateAddressDto) {
@@ -303,12 +320,13 @@ export class UsersService {
       addressText: dto.addressText,
       latitude: dto.latitude,
       longitude: dto.longitude,
+      areaId: dto.areaId ?? null,
       isDefault,
     });
 
     await this.addressRepository.save(address);
 
-    return { data: address, message: 'Address added' };
+    return { data: await this.withArea(address), message: 'Address added' };
   }
 
   async updateAddress(userId: string, addressId: string, dto: UpdateAddressDto) {
@@ -321,7 +339,7 @@ export class UsersService {
     Object.assign(address, dto);
     await this.addressRepository.save(address);
 
-    return { data: address, message: 'Address updated' };
+    return { data: await this.withArea(address), message: 'Address updated' };
   }
 
   async deleteAddress(userId: string, addressId: string) {
@@ -359,7 +377,10 @@ export class UsersService {
       where: { id: addressId },
     });
 
-    return { data: updated, message: 'Default address updated' };
+    return {
+      data: updated ? await this.withArea(updated) : null,
+      message: 'Default address updated',
+    };
   }
 
   // ─── Profile completion ───────────────────────────────────────────────────────

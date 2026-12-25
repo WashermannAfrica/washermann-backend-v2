@@ -5,6 +5,7 @@ import {
   IsNumber,
   IsOptional,
   IsString,
+  IsUUID,
   Max,
   Min,
 } from 'class-validator';
@@ -36,4 +37,14 @@ export class CreateAddressDto {
   @IsOptional()
   @IsBoolean()
   isDefault?: boolean;
+
+  @ApiPropertyOptional({
+    example: 'some-uuid',
+    description:
+      'Manual area override. When set, this area is used to find vendors for '
+      + 'orders from this address instead of resolving from coordinates.',
+  })
+  @IsOptional()
+  @IsUUID()
+  areaId?: string;
 }
