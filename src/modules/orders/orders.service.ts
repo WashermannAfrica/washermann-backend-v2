@@ -284,11 +284,32 @@ export class OrdersService {
       }
       if (
         !Array.isArray(chosenVendor.areaIds) ||
-        !chosenVendor.areaIds.includes(areaId)
+        chosenVendor.areaIds.length === 0
       ) {
         throw new BadRequestException(
           'Chosen washerman does not serve this area',
         );
+      }
+      if (!chosenVendor.areaIds.includes(areaId)) {
+        // The resolver picks one area for the pickup, but coverage circles can
+        // overlap or sit adjacent, so the resolved area may be a sibling of the
+        // one this vendor serves. The customer chose this vendor from the list
+        // of vendors serving their pickup, so honor it whenever the vendor
+        // actually covers the point via one of their own areas, and bill
+        // against that area. Only reject when no area of theirs covers it.
+        const covering = await this.areasService.vendorAreaCoveringPoint(
+          chosenVendor.areaIds,
+          dto.pickupLatitude,
+          dto.pickupLongitude,
+        );
+        if (!covering) {
+          throw new BadRequestException(
+            'Chosen washerman does not serve this area',
+          );
+        }
+        areaId = covering.areaId;
+        areaLocationId = covering.locationId;
+        coverageMatched = true;
       }
     }
 

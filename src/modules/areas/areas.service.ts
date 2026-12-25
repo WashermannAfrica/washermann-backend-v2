@@ -516,6 +516,10 @@ export class AreasService {
       .andWhere('loc.center_lat IS NOT NULL')
       .andWhere('loc.center_lng IS NOT NULL')
       .andWhere('loc.radius_km IS NOT NULL')
+      // Stable ordering so the first-wins tie-break below is deterministic:
+      // the same point must always resolve to the same area, or the vendor
+      // list (browse) and the order's area check can disagree.
+      .orderBy('loc.id', 'ASC')
       .getMany();
 
     if (locations.length === 0) return null;
@@ -557,6 +561,49 @@ export class AreasService {
       location: hit.loc,
       distanceKm: Math.round(hit.distanceKm * 100) / 100,
     };
+  }
+
+  /**
+   * Among the areas a vendor serves, the one whose active location circle
+   * contains the point (nearest such), or null when none of the vendor's areas
+   * cover it. A customer chooses a vendor from the list of vendors serving their
+   * pickup, so an order honors that vendor whenever they genuinely cover the
+   * point, even if the point also falls inside a sibling area that the global
+   * resolver happened to pick. Billing then uses the vendor's own covering area.
+   */
+  async vendorAreaCoveringPoint(
+    vendorAreaIds: string[],
+    lat: number,
+    lng: number,
+  ): Promise<{ areaId: string; locationId: string } | null> {
+    if (
+      !Array.isArray(vendorAreaIds) ||
+      vendorAreaIds.length === 0 ||
+      lat == null ||
+      lng == null
+    ) {
+      return null;
+    }
+
+    const locations = await this.locationRepository
+      .createQueryBuilder('loc')
+      .where('loc.is_active = true')
+      .andWhere('loc.area_id IN (:...areaIds)', { areaIds: vendorAreaIds })
+      .andWhere('loc.center_lat IS NOT NULL')
+      .andWhere('loc.center_lng IS NOT NULL')
+      .andWhere('loc.radius_km IS NOT NULL')
+      .orderBy('loc.id', 'ASC')
+      .getMany();
+
+    let best: { loc: AreaLocation; distanceKm: number } | null = null;
+    for (const loc of locations) {
+      const d = this.haversineKm(lat, lng, loc.centerLat!, loc.centerLng!);
+      if (d <= loc.radiusKm! && (!best || d < best.distanceKm)) {
+        best = { loc, distanceKm: d };
+      }
+    }
+    if (!best) return null;
+    return { areaId: best.loc.areaId, locationId: best.loc.id };
   }
 
   /**
