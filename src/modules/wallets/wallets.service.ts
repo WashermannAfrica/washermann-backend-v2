@@ -161,9 +161,27 @@ export class WalletsService {
       take:   limit,
     });
 
+    // All-time in/out totals for the wallet, so the mobile history screen can
+    // show a truthful summary (not just the sum of the loaded page). One grouped
+    // scan over the wallet's entries; cheap and indexed on wallet_id.
+    const totalsRaw = await this.ledgerRepo
+      .createQueryBuilder('e')
+      .select('e.type', 'type')
+      .addSelect('COALESCE(SUM(e.amount), 0)', 'sum')
+      .where('e.wallet_id = :walletId', { walletId: wallet.id })
+      .groupBy('e.type')
+      .getRawMany<{ type: 'credit' | 'debit'; sum: string }>();
+
+    const totalIn = Number(
+      totalsRaw.find((r) => r.type === 'credit')?.sum ?? 0,
+    );
+    const totalOut = Number(
+      totalsRaw.find((r) => r.type === 'debit')?.sum ?? 0,
+    );
+
     return {
       data: entries,
-      meta: { total, page, limit, pages: Math.ceil(total / limit) },
+      meta: { total, page, limit, pages: Math.ceil(total / limit), totalIn, totalOut },
     };
   }
 
