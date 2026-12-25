@@ -102,6 +102,7 @@ describe('AreasService.resolveEffectiveArea', () => {
       innerJoinAndSelect: jest.fn().mockReturnThis(),
       where: jest.fn().mockReturnThis(),
       andWhere: jest.fn().mockReturnThis(),
+      orderBy: jest.fn().mockReturnThis(),
       getMany: jest.fn().mockResolvedValue(opts.locations ?? []),
     };
     const locationRepo = {
@@ -157,5 +158,50 @@ describe('AreasService.resolveEffectiveArea', () => {
     const res = await service.resolveEffectiveArea(null, null, null);
 
     expect(res).toBeNull();
+  });
+
+  describe('vendorAreaCoveringPoint', () => {
+    const covering = {
+      id: 'loc-1',
+      centerLat: 6.4281,
+      centerLng: 3.4219,
+      radiusKm: 10,
+      areaId: 'area-1',
+    };
+
+    it('returns the vendor area whose circle contains the point', async () => {
+      const { service } = build({ locations: [covering] });
+
+      const res = await service.vendorAreaCoveringPoint(
+        ['area-1'],
+        6.4281,
+        3.4219,
+      );
+
+      expect(res).toEqual({ areaId: 'area-1', locationId: 'loc-1' });
+    });
+
+    it('returns null when no area of the vendor covers the point', async () => {
+      // The only location is ~100km away, well outside its 10km radius.
+      const { service } = build({
+        locations: [{ ...covering, centerLat: 7.5, centerLng: 4.5 }],
+      });
+
+      const res = await service.vendorAreaCoveringPoint(
+        ['area-1'],
+        6.4281,
+        3.4219,
+      );
+
+      expect(res).toBeNull();
+    });
+
+    it('returns null when the vendor serves no areas', async () => {
+      const { service } = build({ locations: [covering] });
+
+      const res = await service.vendorAreaCoveringPoint([], 6.4281, 3.4219);
+
+      expect(res).toBeNull();
+    });
   });
 });
