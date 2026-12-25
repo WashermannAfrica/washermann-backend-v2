@@ -25,6 +25,15 @@ export class Address extends BaseEntity {
   @Column({ name: 'is_default', type: 'boolean', default: false })
   isDefault: boolean;
 
+  /**
+   * Optional manual area override. When set, this is the area used to find
+   * vendors for an order from this address, regardless of the coordinates.
+   * When null, the area is resolved from latitude/longitude at read time.
+   */
+  @ApiProperty({ example: 'some-uuid', nullable: true })
+  @Column({ name: 'area_id', type: 'uuid', nullable: true })
+  areaId: string | null;
+
   // ─── Relations ───────────────────────────────────────────────────────────────
   @ManyToOne(() => User, (user) => user.addresses, { onDelete: 'CASCADE' })
   @JoinColumn({ name: 'user_id' })

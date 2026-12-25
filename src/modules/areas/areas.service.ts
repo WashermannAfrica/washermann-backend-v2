@@ -559,6 +559,52 @@ export class AreasService {
     };
   }
 
+  /**
+   * The area actually used to serve an address: a manual override by id when
+   * present (covered = the area is active), otherwise resolved from the
+   * coordinates. Returns null when neither yields an area. Never logs a gap,
+   * since this runs on every address read.
+   */
+  async resolveEffectiveArea(
+    areaId: string | null | undefined,
+    lat: number | null | undefined,
+    lng: number | null | undefined,
+  ): Promise<{
+    id: string;
+    name: string;
+    state: string;
+    transportFeeWP: number;
+    covered: boolean;
+  } | null> {
+    if (areaId) {
+      const area = await this.areaRepository.findOne({ where: { id: areaId } });
+      if (area) {
+        return {
+          id: area.id,
+          name: area.name,
+          state: area.state,
+          transportFeeWP: area.transportFeeWP,
+          covered: area.isActive,
+        };
+      }
+    }
+
+    if (typeof lat === 'number' && typeof lng === 'number') {
+      const res = await this.resolveAreaForPoint(lat, lng, { logGap: false });
+      if (res) {
+        return {
+          id: res.area.id,
+          name: res.area.name,
+          state: res.area.state,
+          transportFeeWP: res.area.transportFeeWP,
+          covered: res.covered,
+        };
+      }
+    }
+
+    return null;
+  }
+
   // ─── Helpers ─────────────────────────────────────────────────────────────────
 
   /** Trim + dedupe location inputs by name (case-insensitive), keeping geometry. */

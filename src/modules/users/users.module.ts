@@ -15,9 +15,10 @@ import { VendorLedgerEntry } from '../../database/entities/vendor-ledger-entry.e
 import { UsersController } from './users.controller';
 import { UsersService } from './users.service';
 import { CompaniesModule } from '../companies/companies.module';
+import { AreasModule } from '../areas/areas.module';
 
 @Module({
-  imports: [TypeOrmModule.forFeature([User, Address, Order, Wallet, CompanyEmployee, DeviceToken, Dispute, OrderStatusHistory, LedgerEntry, Vendor, Rep, VendorLedgerEntry]), CompaniesModule],
+  imports: [TypeOrmModule.forFeature([User, Address, Order, Wallet, CompanyEmployee, DeviceToken, Dispute, OrderStatusHistory, LedgerEntry, Vendor, Rep, VendorLedgerEntry]), CompaniesModule, AreasModule],
   controllers: [UsersController],
   providers: [UsersService],
   exports: [UsersService],
