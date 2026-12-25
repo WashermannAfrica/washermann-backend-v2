@@ -23,6 +23,7 @@ import { Area } from './entities/area.entity';
 import { AreaLocation } from './entities/area-location.entity';
 import { GameScore } from './entities/game-score.entity';
 import { CoverageGap } from './entities/coverage-gap.entity';
+import { CoverageWaitlist } from './entities/coverage-waitlist.entity';
 import { BlogPost } from './entities/blog-post.entity';
 import { Vendor } from './entities/vendor.entity';
 import { VendorDocument } from './entities/vendor-document.entity';
@@ -103,7 +104,7 @@ import { PolicyAcceptance } from './entities/policy-acceptance.entity';
             CompanyWallet, CompanyLedgerEntry,
             Vault, GiftCard, GiftCardRedemption,
             // Phase 6
-            Area, AreaLocation, CoverageGap,
+            Area, AreaLocation, CoverageGap, CoverageWaitlist,
             BlogPost,
             Vendor, VendorDocument, VendorPricing, VendorEarningsWallet, VendorLedgerEntry, EarningsDeduction,
             Rep, RepPseudoWallet, RepPseudoLedgerEntry,
