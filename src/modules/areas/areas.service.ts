@@ -8,6 +8,7 @@ import { DataSource, ILike, In, Repository } from 'typeorm';
 import { Area } from '../../database/entities/area.entity';
 import { AreaLocation } from '../../database/entities/area-location.entity';
 import { CoverageGap } from '../../database/entities/coverage-gap.entity';
+import { CoverageWaitlist } from '../../database/entities/coverage-waitlist.entity';
 import { Rep } from '../../database/entities/rep.entity';
 import { Vendor } from '../../database/entities/vendor.entity';
 import { Order } from '../../database/entities/order.entity';
@@ -35,6 +36,8 @@ export class AreasService {
     @InjectRepository(Vendor) private vendorRepository: Repository<Vendor>,
     @InjectRepository(Order) private orderRepository: Repository<Order>,
     @InjectRepository(CoverageGap) private coverageGapRepository: Repository<CoverageGap>,
+    @InjectRepository(CoverageWaitlist)
+    private coverageWaitlistRepository: Repository<CoverageWaitlist>,
     private dataSource: DataSource,
   ) {}
 
@@ -429,6 +432,52 @@ export class AreasService {
     const byId = new Map(areas.map((a) => [a.id, a.name]));
     const data = rows.map((r) => ({ ...r, fallbackAreaName: r.fallbackAreaId ? (byId.get(r.fallbackAreaId) ?? null) : null }));
     return { data, meta: { total, page: p, limit: l, pages: Math.ceil(total / l) } };
+  }
+
+  /**
+   * Record a signed-in customer's explicit "notify me when we launch here"
+   * opt-in for the location they tried to order from. Idempotent: a repeat
+   * opt-in from effectively the same spot (coords rounded to ~110m) updates the
+   * existing row instead of piling up duplicates.
+   */
+  async joinCoverageWaitlist(
+    userId: string,
+    input: {
+      latitude: number;
+      longitude: number;
+      addressText?: string | null;
+      areaLabel?: string | null;
+    },
+  ): Promise<{ alreadyJoined: boolean }> {
+    const round = (n: number) => Math.round(n * 1000) / 1000; // ~110m grid
+    const lat = round(input.latitude);
+    const lng = round(input.longitude);
+
+    const existing = await this.coverageWaitlistRepository
+      .createQueryBuilder('w')
+      .where('w.user_id = :userId', { userId })
+      .andWhere('ROUND(CAST(w.latitude AS numeric), 3) = :lat', { lat })
+      .andWhere('ROUND(CAST(w.longitude AS numeric), 3) = :lng', { lng })
+      .getOne();
+
+    if (existing) {
+      existing.addressText = input.addressText ?? existing.addressText;
+      existing.areaLabel = input.areaLabel ?? existing.areaLabel;
+      await this.coverageWaitlistRepository.save(existing);
+      return { alreadyJoined: true };
+    }
+
+    await this.coverageWaitlistRepository.save(
+      this.coverageWaitlistRepository.create({
+        userId,
+        latitude: input.latitude,
+        longitude: input.longitude,
+        addressText: input.addressText ?? null,
+        areaLabel: input.areaLabel ?? null,
+        notified: false,
+      }),
+    );
+    return { alreadyJoined: false };
   }
 
   // ─── Geofence resolution ──────────────────────────────────────────────────────

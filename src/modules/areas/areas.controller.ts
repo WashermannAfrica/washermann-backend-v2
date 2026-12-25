@@ -18,6 +18,7 @@ import { AreasService } from './areas.service';
 import { CreateAreaDto } from './dto/create-area.dto';
 import { UpdateAreaDto } from './dto/update-area.dto';
 import { AddAreaLocationDto, DeactivateAreaDto, UpdateAreaLocationDto } from './dto/area-location.dto';
+import { JoinWaitlistDto } from './dto/join-waitlist.dto';
 import { Roles } from '../../common/decorators/roles.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { Role } from '../../common/enums/roles.enum';
@@ -79,6 +80,20 @@ export class AreasController {
   @ApiQuery({ name: 'limit', required: false, type: Number })
   coverageGaps(@Query('page') page?: string, @Query('limit') limit?: string) {
     return this.areasService.listCoverageGaps(page ? Number(page) : 1, limit ? Number(limit) : 50);
+  }
+
+  // ─── Authenticated: "notify me when we launch here" opt-in ───────────────────
+
+  @Post('coverage-waitlist')
+  @ApiOperation({
+    summary:
+      'Join the launch waitlist for an uncovered location (notify me when Washermann arrives)',
+  })
+  joinWaitlist(
+    @Body() dto: JoinWaitlistDto,
+    @Request() req: { user: { sub: string } },
+  ) {
+    return this.areasService.joinCoverageWaitlist(req.user.sub, dto);
   }
 
   // ─── Public: resolve a point to coverage (geofence check) ────────────────────

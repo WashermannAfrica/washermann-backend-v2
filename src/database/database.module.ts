@@ -23,6 +23,7 @@ import { Area } from './entities/area.entity';
 import { AreaLocation } from './entities/area-location.entity';
 import { GameScore } from './entities/game-score.entity';
 import { CoverageGap } from './entities/coverage-gap.entity';
+import { CoverageWaitlist } from './entities/coverage-waitlist.entity';
 import { BlogPost } from './entities/blog-post.entity';
 import { Vendor } from './entities/vendor.entity';
 import { VendorDocument } from './entities/vendor-document.entity';
@@ -43,6 +44,7 @@ import { Order } from './entities/order.entity';
 import { OrderEscrow } from './entities/order-escrow.entity';
 import { OrderFundingLink } from './entities/order-funding-link.entity';
 import { OrderReceipt } from './entities/order-receipt.entity';
+import { OrderDraft } from './entities/order-draft.entity';
 import { OrderStatusHistory } from './entities/order-status-history.entity';
 import { AssignmentBroadcast } from './entities/assignment-broadcast.entity';
 import { InAppNotification } from './entities/in-app-notification.entity';
@@ -103,13 +105,13 @@ import { PolicyAcceptance } from './entities/policy-acceptance.entity';
             CompanyWallet, CompanyLedgerEntry,
             Vault, GiftCard, GiftCardRedemption,
             // Phase 6
-            Area, AreaLocation, CoverageGap,
+            Area, AreaLocation, CoverageGap, CoverageWaitlist,
             BlogPost,
             Vendor, VendorDocument, VendorPricing, VendorEarningsWallet, VendorLedgerEntry, EarningsDeduction,
             Rep, RepPseudoWallet, RepPseudoLedgerEntry,
             PlatformPriceList, PlatformConfig, RepBonusTier,
             PayoutRequest, RatingEvent,
-            Order, OrderEscrow, OrderStatusHistory, AssignmentBroadcast, OrderFundingLink, OrderReceipt,
+            Order, OrderEscrow, OrderStatusHistory, AssignmentBroadcast, OrderFundingLink, OrderReceipt, OrderDraft,
             // Notifications
             InAppNotification, NotificationTemplate,
             // Packages

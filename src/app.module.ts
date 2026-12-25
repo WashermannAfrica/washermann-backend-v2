@@ -46,6 +46,7 @@ import { RepsModule } from './modules/reps/reps.module';
 import { PlatformConfigModule } from './modules/platform-config/platform-config.module';
 import { PricingModule } from './modules/pricing/pricing.module';
 import { OrdersModule } from './modules/orders/orders.module';
+import { OrderDraftsModule } from './modules/order-drafts/order-drafts.module';
 import { AssignmentModule } from './modules/assignment/assignment.module';
 import { PayoutsModule } from './modules/payouts/payouts.module';
 import { TasksModule } from './modules/tasks/tasks.module';
@@ -118,6 +119,7 @@ import { WashRepOnboarding } from './database/entities/wash-rep-onboarding.entit
     PlatformConfigModule,
     PricingModule,
     OrdersModule,
+    OrderDraftsModule,
     AssignmentModule,
     PayoutsModule,
     TasksModule,
