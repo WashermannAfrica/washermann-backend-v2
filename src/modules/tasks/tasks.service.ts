@@ -9,6 +9,7 @@ import { OrdersService } from '../orders/orders.service';
 import { AssignmentService } from '../assignment/assignment.service';
 import { PayoutsService } from '../payouts/payouts.service';
 import { VendorsService } from '../vendors/vendors.service';
+import { OrderDraftsService } from '../order-drafts/order-drafts.service';
 
 @Injectable()
 export class TasksService {
@@ -25,7 +26,23 @@ export class TasksService {
     private assignmentService: AssignmentService,
     private payoutsService: PayoutsService,
     private vendorsService: VendorsService,
+    private orderDraftsService: OrderDraftsService,
   ) {}
+
+  // ─── Resumable order-draft housekeeping ────────────────────────────────────────
+  /**
+   * Runs daily. Deletes resumable order drafts (the pre-submission snapshots)
+   * that have not been touched in 14 days, so abandoned carts do not accumulate.
+   */
+  @Cron(CronExpression.EVERY_DAY_AT_2AM)
+  async purgeAbandonedOrderDrafts() {
+    try {
+      const n = await this.orderDraftsService.purgeOlderThan(14);
+      if (n > 0) this.logger.log(`Order drafts: purged ${n} abandoned draft(s)`);
+    } catch (err) {
+      this.logger.error('Order-draft purge failed', err as Error);
+    }
+  }
 
   // ─── Payout withholding auto-release (WS4 1.10) ────────────────────────────────
   /**

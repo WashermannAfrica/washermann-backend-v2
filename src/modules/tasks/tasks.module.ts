@@ -7,6 +7,7 @@ import { OrdersModule } from '../orders/orders.module';
 import { AssignmentModule } from '../assignment/assignment.module';
 import { PayoutsModule } from '../payouts/payouts.module';
 import { VendorsModule } from '../vendors/vendors.module';
+import { OrderDraftsModule } from '../order-drafts/order-drafts.module';
 
 @Module({
   imports: [
@@ -15,6 +16,7 @@ import { VendorsModule } from '../vendors/vendors.module';
     AssignmentModule,
     PayoutsModule,
     VendorsModule,
+    OrderDraftsModule,
   ],
   providers: [TasksService],
 })
