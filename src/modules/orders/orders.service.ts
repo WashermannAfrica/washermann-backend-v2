@@ -1694,7 +1694,7 @@ export class OrdersService {
     // refund anything. Only a paid order (funds held in escrow) gets refunded.
     const wasPaid = fromStatus !== OrderStatus.PENDING_PAYMENT;
 
-    return this.dataSource.transaction(async (manager) => {
+    const cancelled = await this.dataSource.transaction(async (manager) => {
       if (wasPaid) {
         // Refund the payer's wallet
         const wallet = await this.walletRepository.findOne({
@@ -1772,6 +1772,8 @@ export class OrdersService {
 
       return order;
     });
+
+    return cancelled;
   }
 
   // ─── Rate order ───────────────────────────────────────────────────────────────

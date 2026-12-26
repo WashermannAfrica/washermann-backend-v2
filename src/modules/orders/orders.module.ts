@@ -1,5 +1,7 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
 import { Order } from '../../database/entities/order.entity';
 import { OrderEscrow } from '../../database/entities/order-escrow.entity';
 import { OrderFundingLink } from '../../database/entities/order-funding-link.entity';
@@ -12,6 +14,8 @@ import { LedgerEntry } from '../../database/entities/ledger-entry.entity';
 import { ConversionRate } from '../../database/entities/conversion-rate.entity';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { OrdersGateway } from './orders.gateway';
+import { OrderStatusSubscriber } from './order-status.subscriber';
 import { OrderFundingController } from './order-funding.controller';
 import { OrderFundingService } from './order-funding.service';
 import { PricingModule } from '../pricing/pricing.module';
@@ -45,6 +49,15 @@ import { User } from '@database/entities/user.entity';
       LedgerEntry,
       ConversionRate,
     ]),
+    // JWT verification for the order-status WebSocket handshake (same secret as
+    // the HTTP guards and the assignment gateway).
+    JwtModule.registerAsync({
+      imports: [ConfigModule],
+      inject: [ConfigService],
+      useFactory: (config: ConfigService) => ({
+        secret: config.get<string>('jwt.accessSecret'),
+      }),
+    }),
     PricingModule,
     VendorsModule,
     RepsModule,
@@ -63,7 +76,12 @@ import { User } from '@database/entities/user.entity';
     forwardRef(() => AssignmentModule),
   ],
   controllers: [OrdersController, OrderFundingController],
-  providers: [OrdersService, OrderFundingService],
-  exports: [OrdersService, OrderFundingService],
+  providers: [
+    OrdersService,
+    OrderFundingService,
+    OrdersGateway,
+    OrderStatusSubscriber,
+  ],
+  exports: [OrdersService, OrderFundingService, OrdersGateway],
 })
 export class OrdersModule {}
