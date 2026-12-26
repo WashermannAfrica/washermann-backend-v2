@@ -421,6 +421,11 @@ export class VendorsService {
       await this.areasService.assertAreasExist(dto.areaIds);
       vendor.areaIds = dto.areaIds;
     }
+    if (dto.latitude != null && dto.longitude != null) {
+      vendor.latitude = dto.latitude;
+      vendor.longitude = dto.longitude;
+      vendor.locationUpdatedAt = new Date();
+    }
     if (dto.isAvailable != null) {
       // Only verified vendors can toggle available
       if (
@@ -431,12 +436,17 @@ export class VendorsService {
           'Only verified vendors can set themselves as available',
         );
       }
+      // A washerman with no shop pin can't receive orders: reps would have no
+      // address to deliver to. Require the location (set here or earlier).
+      if (
+        dto.isAvailable &&
+        (vendor.latitude == null || vendor.longitude == null)
+      ) {
+        throw new BadRequestException(
+          'Set your shop location before going available, so reps can find and deliver to you.',
+        );
+      }
       vendor.isAvailable = dto.isAvailable;
-    }
-    if (dto.latitude != null && dto.longitude != null) {
-      vendor.latitude = dto.latitude;
-      vendor.longitude = dto.longitude;
-      vendor.locationUpdatedAt = new Date();
     }
 
     return this.vendorRepository.save(vendor);
@@ -480,7 +490,11 @@ export class VendorsService {
       // An approved washerman should be visible to customers straight away; the
       // customer browse requires is_available, which defaults to false. The
       // washerman can still go offline from their own app to pause orders.
-      vendor.isAvailable = true;
+      // Only auto-enable when a shop pin exists: a washerman with no location
+      // must not take orders (reps would have nowhere to deliver). They stay
+      // verified-but-offline until they set their shop location.
+      vendor.isAvailable =
+        vendor.latitude != null && vendor.longitude != null;
 
       // Grant 'vendor' role on user account
       const user = await this.userRepository.findOne({

@@ -729,7 +729,12 @@ export class OrdersService {
       customer?: { fullName?: string; email?: string };
       company?: { name?: string };
       area?: { name?: string };
-      vendor?: { businessName?: string | null; user?: { fullName?: string; phone?: string } };
+      vendor?: {
+        businessName?: string | null;
+        latitude?: number | null;
+        longitude?: number | null;
+        user?: { fullName?: string; phone?: string };
+      };
       rep?: { user?: { fullName?: string; phone?: string } };
     };
     const base: Record<string, unknown> = {
@@ -747,6 +752,13 @@ export class OrdersService {
         null,
       vendorPhone:
         anyO.vendor?.user?.phone ?? o.logisticsCounterparty?.phone ?? null,
+      // Where the rep drops the laundry: an on-platform vendor has only a shop
+      // pin (no stored street), an off-platform shop carries a typed address too.
+      vendorAddress: o.logisticsCounterparty?.address ?? null,
+      vendorLatitude:
+        anyO.vendor?.latitude ?? o.logisticsCounterparty?.latitude ?? null,
+      vendorLongitude:
+        anyO.vendor?.longitude ?? o.logisticsCounterparty?.longitude ?? null,
       repName: anyO.rep?.user?.fullName ?? null,
       repPhone: anyO.rep?.user?.phone ?? null,
     };
@@ -782,7 +794,7 @@ export class OrdersService {
       // Assigned vendor + rep (with their user for name/phone) so Finance/admin
       // can see who is attached to the order, not just raw ids.
       .leftJoin('o.vendor', 'vend')
-      .addSelect(['vend.id', 'vend.businessName'])
+      .addSelect(['vend.id', 'vend.businessName', 'vend.latitude', 'vend.longitude'])
       .leftJoin('vend.user', 'vendUser')
       .addSelect(['vendUser.id', 'vendUser.fullName', 'vendUser.phone'])
       .leftJoin('o.rep', 'rep')

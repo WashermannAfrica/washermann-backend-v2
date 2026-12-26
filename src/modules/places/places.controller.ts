@@ -66,6 +66,19 @@ export class PlacesController {
   }
 
   @Public()
+  @Get('geocode')
+  async geocode(
+    @Req() req: Request,
+    @Query('address') address?: string,
+  ): Promise<{ data: unknown }> {
+    await this.rateLimit(req);
+    const q = (address ?? '').trim();
+    if (q.length < MIN_QUERY) throw new BadRequestException('address is required.');
+    const data = await this.places.geocode(q);
+    return { data };
+  }
+
+  @Public()
   @Get('reverse')
   async reverse(
     @Req() req: Request,
