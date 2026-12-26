@@ -86,18 +86,37 @@ export class VendorsService {
    * with a straight-line distance (km) for display/sorting. The authoritative
    * transport fee is recomputed for the chosen vendor at order placement.
    */
-  async browseForCustomer(lat: number, lng: number) {
+  async browseForCustomer(lat: number, lng: number, overrideAreaId?: string) {
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
       throw new BadRequestException('Valid lat and lng are required');
     }
-    const resolution = await this.areasService.resolveAreaForPoint(lat, lng, {
-      source: 'resolve_check',
-      logGap: false,
-    });
-    if (!resolution) {
-      return { data: { areaId: null, covered: false, vendors: [] } };
+
+    // When the customer has explicitly assigned an area to their pickup address
+    // (the manual area override), that choice is authoritative: browse the
+    // washermen serving that area and treat it as covered, regardless of where
+    // the raw pin geofence-resolves. This keeps vendor discovery consistent with
+    // the area shown on the address and the home header. Without an override we
+    // fall back to resolving the area from the coordinates.
+    let areaId: string;
+    let covered: boolean;
+    if (overrideAreaId) {
+      const area = await this.areasService.findOne(overrideAreaId).catch(() => null);
+      if (!area) {
+        return { data: { areaId: null, covered: false, vendors: [] } };
+      }
+      areaId = area.id;
+      covered = true;
+    } else {
+      const resolution = await this.areasService.resolveAreaForPoint(lat, lng, {
+        source: 'resolve_check',
+        logGap: false,
+      });
+      if (!resolution) {
+        return { data: { areaId: null, covered: false, vendors: [] } };
+      }
+      areaId = resolution.area.id;
+      covered = resolution.covered;
     }
-    const areaId = resolution.area.id;
 
     const vendors = await this.vendorRepository
       .createQueryBuilder('v')
@@ -132,7 +151,7 @@ export class VendorsService {
     });
 
     return {
-      data: { areaId, covered: resolution.covered, vendors: withDistance },
+      data: { areaId, covered, vendors: withDistance },
     };
   }
 

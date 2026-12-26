@@ -100,8 +100,25 @@ export class VendorsController {
   })
   @ApiQuery({ name: 'lat', required: true, type: Number })
   @ApiQuery({ name: 'lng', required: true, type: Number })
-  browse(@Query('lat') lat: string, @Query('lng') lng: string) {
-    return this.vendorsService.browseForCustomer(Number(lat), Number(lng));
+  @ApiQuery({
+    name: 'areaId',
+    required: false,
+    type: String,
+    description:
+      "The pickup address's assigned area, when the customer has set one. " +
+      'Takes precedence over the geofence so vendor discovery matches the ' +
+      'area shown on the address.',
+  })
+  browse(
+    @Query('lat') lat: string,
+    @Query('lng') lng: string,
+    @Query('areaId') areaId?: string,
+  ) {
+    return this.vendorsService.browseForCustomer(
+      Number(lat),
+      Number(lng),
+      areaId,
+    );
   }
 
   // ─── Customer: typeahead vendor search (name) ─────────────────────────────────
