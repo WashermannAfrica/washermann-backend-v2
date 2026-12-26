@@ -248,14 +248,22 @@ export class OrdersService {
         source: 'order_placed',
       },
     );
-    if (resolution) {
+    if (dto.areaId) {
+      // The customer assigned an area to this pickup address (manual override);
+      // that choice is authoritative, so trust it over the geofence. Validate it
+      // exists (clean 400 instead of a raw FK 500), and mark covered. If the
+      // geofence happens to agree, keep its matched location for routing.
+      await this.areasService.findOne(dto.areaId);
+      areaId = dto.areaId;
+      areaLocationId =
+        resolution && resolution.covered && resolution.area.id === dto.areaId
+          ? resolution.location.id
+          : null;
+      coverageMatched = true;
+    } else if (resolution) {
       areaId = resolution.area.id;
       areaLocationId = resolution.covered ? resolution.location.id : null;
       coverageMatched = resolution.covered;
-    } else if (areaId) {
-      // No area has location circles yet — trust the fallback areaId but validate it
-      // exists (clean 400 instead of a raw area_id FK 500).
-      await this.areasService.findOne(areaId);
     }
     if (!areaId) {
       throw new BadRequestException(
