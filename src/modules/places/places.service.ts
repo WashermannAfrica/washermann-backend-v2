@@ -221,6 +221,60 @@ export class PlacesService {
     };
   }
 
+  /**
+   * Forward-geocode a typed street address to coordinates + a clean formatted
+   * line. Uses the Geocoding API (the same one `reverse` uses), so it works even
+   * where Places Autocomplete is not enabled. Returns null on no match.
+   */
+  async geocode(address: string): Promise<PlaceDetail | null> {
+    const key = this.requireKey();
+    const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+    url.searchParams.set('address', address);
+    url.searchParams.set('language', 'en');
+    url.searchParams.set('region', 'ng');
+    url.searchParams.set('key', key);
+
+    const res = await this.call(url.toString(), { method: 'GET' });
+    const data = (await res.json()) as {
+      status?: string;
+      results?: {
+        formatted_address?: string;
+        geometry?: { location?: { lat?: number; lng?: number } };
+        address_components?: { long_name?: string; types?: string[] }[];
+      }[];
+    };
+
+    if (data.status && data.status !== 'OK' && data.status !== 'ZERO_RESULTS') {
+      this.logger.warn(`Geocoding forward status: ${data.status}`);
+      throw new ServiceUnavailableException(
+        'Could not resolve that address. Please try again.',
+      );
+    }
+
+    const top = data.results?.[0];
+    const loc = top?.geometry?.location;
+    if (!top || loc?.lat == null || loc?.lng == null) return null;
+
+    const comps = top.address_components ?? [];
+    const pick = (type: string) =>
+      comps.find((c) => c.types?.includes(type))?.long_name;
+    const name =
+      pick('route') ??
+      pick('neighborhood') ??
+      pick('sublocality') ??
+      pick('locality') ??
+      top.formatted_address?.split(',')[0] ??
+      '';
+
+    return {
+      placeId: '',
+      name,
+      placeName: top.formatted_address ?? name,
+      latitude: loc.lat,
+      longitude: loc.lng,
+    };
+  }
+
   private requireKey(): string {
     const key = this.key();
     if (!key) {
