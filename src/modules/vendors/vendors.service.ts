@@ -458,6 +458,11 @@ export class VendorsService {
     vendor.rejectionReason = dto.rejectionReason ?? null;
 
     if (dto.decision === VendorVerificationStatus.VERIFIED) {
+      // An approved washerman should be visible to customers straight away; the
+      // customer browse requires is_available, which defaults to false. The
+      // washerman can still go offline from their own app to pause orders.
+      vendor.isAvailable = true;
+
       // Grant 'vendor' role on user account
       const user = await this.userRepository.findOne({
         where: { id: vendor.userId },
