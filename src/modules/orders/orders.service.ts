@@ -14,6 +14,7 @@ import { isPriceItemLive } from '../../database/entities/vendor-pricing.entity';
 import { Order, isLogisticsFlow } from '../../database/entities/order.entity';
 import { Company } from '../../database/entities/company.entity';
 import { OrderEscrow } from '../../database/entities/order-escrow.entity';
+import { OrderFundingLink } from '../../database/entities/order-funding-link.entity';
 import { OrderStatusHistory } from '../../database/entities/order-status-history.entity';
 import { RatingEvent } from '../../database/entities/rating-event.entity';
 import { Rep } from '../../database/entities/rep.entity';
@@ -115,6 +116,9 @@ export class OrdersService {
 
     @InjectRepository(OrderEscrow)
     private escrowRepository: Repository<OrderEscrow>,
+
+    @InjectRepository(OrderFundingLink)
+    private fundingLinkRepository: Repository<OrderFundingLink>,
 
     @InjectRepository(OrderStatusHistory)
     private statusHistoryRepository: Repository<OrderStatusHistory>,
@@ -805,7 +809,52 @@ export class OrdersService {
       .where('o.id = :id', { id })
       .getOne();
     if (!order) throw new NotFoundException('Order not found');
-    return this.decorate(order, this.viewerFor(order, caller));
+    const detail = this.decorate(order, this.viewerFor(order, caller));
+    // Surface the order's shareable payment link (if one was ever created) so the
+    // admin can show and copy it. The link is a persisted funding link reused while
+    // active; this reads the latest one for the order without creating anything.
+    return { ...detail, paymentLink: await this.paymentLinkSummary(order) };
+  }
+
+  /**
+   * The order's shareable payment link as the admin should see it, or null when none
+   * was ever created. Reports the effective status (paid once the order leaves
+   * PENDING_PAYMENT, expired past its TTL) so stale links read correctly.
+   */
+  private async paymentLinkSummary(order: Order): Promise<{
+    shareUrl: string;
+    token: string;
+    status: 'active' | 'paid' | 'expired' | 'cancelled';
+    purpose: 'self' | 'sponsor';
+    amountNaira: number;
+    expiresAt: Date;
+  } | null> {
+    const link = await this.fundingLinkRepository.findOne({
+      where: { orderId: order.id },
+      order: { createdAt: 'DESC' },
+    });
+    if (!link) return null;
+
+    let status = link.status;
+    if (status === 'active') {
+      if (order.status !== OrderStatus.PENDING_PAYMENT || link.paidAt) {
+        status = 'paid';
+      } else if (link.expiresAt <= new Date()) {
+        status = 'expired';
+      }
+    }
+
+    const base =
+      this.configService.get<string>('app.sponsorLinkBase') ||
+      `${this.configService.get<string>('app.landingUrl')}/sponsor`;
+    return {
+      shareUrl: `${base.replace(/\/$/, '')}/${link.token}`,
+      token: link.token,
+      status,
+      purpose: link.purpose,
+      amountNaira: link.amountKobo / 100,
+      expiresAt: link.expiresAt,
+    };
   }
 
   async findByReference(ref: string) {
